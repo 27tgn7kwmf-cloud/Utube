@@ -55,6 +55,20 @@ link (some may ask to log in) and a pasted link then plays in the room.
 VK embeds go through `vkvideo.ru` (video and clip links, hash preserved).
 Embed autoplay may start muted; the UI says to tap the player for sound.
 
+**Add source** (in the hostings panel) adds your own HLS hosting beside the
+built-in 24: a name plus a playlist (.m3u) or catalog/site URL, saved in
+localStorage (`utube-custom-sources`) on that device only, removable with
+its ✕ button; the `// HOSTINGS (n)` count includes custom sources.
+Pressing a custom chip loads its catalog with the same playlist/site
+parsing as the Library, live-checks it (`works Nms · M videos`, or an
+honest CORS/login/script-built-links message), and: with no video staged
+it opens that source's library list; with a video staged it searches the
+catalog by the video's core title and switches to a confident match at
+the room second as native HLS, or opens the entries in `// LIBRARY`
+filtered by that title when there is no confident match. Multiple custom
+sources can coexist; a matched video carries the source name in the
+sources row, queue and diagnostics.
+
 The collapsible `// LIBRARY` adds a whole library, not one video: paste a
 playlist URL (.m3u/.m3u8), a site page URL (stream links are extracted from
 the page when the browser is allowed to read it; CORS/login/script-built

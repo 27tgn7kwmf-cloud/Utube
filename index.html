@@ -135,6 +135,17 @@
     <div id="hostings" role="list" aria-label="Supported hostings"></div>
     <p class="hint small">Tap a server: it is checked live and, if a video is staged, the source switches to that server. API servers get a real search check; others get a reachability probe — reachable is not proof the embed plays. Amber: known limit.</p>
     <div id="hostingMsg" class="msg" role="status" aria-live="polite"></div>
+    <h2>Add source</h2>
+    <p class="hint small">Your own HLS hosting, like Internet Archive but yours: give it a name and a playlist (.m3u) or catalog/site URL. It becomes a server chip above, saved on this device only. Pressing it loads the catalog, checks it live, and switches the staged video to a confident title match at the room second.</p>
+    <div class="row">
+      <input id="customSourceName" type="text" maxlength="40" autocomplete="off" autocapitalize="words"
+             placeholder="Source name…" aria-label="Custom source name">
+    </div>
+    <div class="row">
+      <input id="customSourceUrl" type="text" inputmode="url" enterkeyhint="go" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"
+             placeholder="Playlist or catalog URL…" aria-label="Custom source playlist or catalog URL">
+      <button type="button" id="customSourceAdd" class="primary">Add source</button>
+    </div>
   </div>
 </main>
 

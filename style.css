@@ -116,3 +116,10 @@ button.host.current .hstat{color:var(--red)}
 .libitem .lt{flex:1;min-width:0}.libitem .lt b{display:block;font-weight:600;overflow-wrap:anywhere}
 .libitem .lt span{color:var(--mut);font-size:12px;font-family:var(--mono)}
 .libitem button{min-height:44px;font-size:13px;padding:0 12px;flex:none}
+
+/* custom HLS sources */
+.hostwrap{display:inline-flex;gap:4px;align-items:stretch}
+button.host.custom{border-style:dashed}
+button.hostremove{min-height:44px;padding:0 10px;font-size:13px;color:var(--mut);background:#0d0d0d}
+button.hostremove:active{color:var(--red);border-color:var(--red)}
+#customSourceName{flex:1}

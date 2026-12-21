@@ -213,6 +213,52 @@ function hostingNote(v, playing) {
   return warn;
 }
 
+/* ---------- title matching (pure, unit-tested) ---------- */
+const TITLE_DROP = new Set(("the a an and or of to in on at for with by from " +
+  "official unofficial hd sd uhd fhd 4k 8k 1080p 720p 480p 360p 2160p 1440p fps " +
+  "short film movie video full watch online free download stream streaming " +
+  "foundation channel studios studio presents records media entertainment " +
+  "remastered restored edition version quality high definition").split(" "));
+const TITLE_DISTINGUISHING = new Set(("trailer teaser reaction review remix cover parody " +
+  "explained breakdown compilation clip clips highlights gameplay walkthrough lyrics " +
+  "karaoke instrumental nightcore edit fanmade behind scenes making interview").split(" "));
+const TITLE_NUMWORDS = {one:"1",two:"2",three:"3",four:"4",five:"5",six:"6",seven:"7",eight:"8",nine:"9",ten:"10"};
+function coreTitleTokens(t) {
+  // "Big Buck Bunny 60fps 4K - Official Blender Foundation Short Film" -> big/buck/bunny
+  const segments = String(t || "").split(/\s+[-\u2013\u2014|]\s+/);
+  const kept = segments.filter((seg, i) => {
+    if (i === 0) return true;
+    const words = seg.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+    // drop trailing channel/marketing segments, unless they carry a distinguishing word (trailer…)
+    return !words.some(w => ["official","foundation","channel","studios","studio","presents","records","entertainment"].includes(w))
+      || words.some(w => TITLE_DISTINGUISHING.has(w));
+  });
+  const tokens = kept.join(" ").toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "")
+    .split(/[^\p{L}\p{N}]+/u).filter(Boolean)
+    .map(w => TITLE_NUMWORDS[w] || w)
+    .filter(w => (w.length >= 2 || /^\d$/.test(w)) && !TITLE_DROP.has(w)
+      && !/^\d{3,4}p$/.test(w) && !/^\d+k$/.test(w) && !/^\d+fps$/.test(w)
+      && !/^(19|20)\d{2}$/.test(w));
+  return new Set(tokens);
+}
+function coreTitle(t) { return [...coreTitleTokens(t)].join(" "); }
+function titleMatchScore(wantTitle, gotTitle) {
+  const want = coreTitleTokens(wantTitle), got = coreTitleTokens(gotTitle);
+  if (!want.size || !got.size) return 0;
+  let hit = 0; want.forEach(w => { if (got.has(w)) hit++; });
+  if (!hit) return 0;
+  const dice = 2 * hit / (want.size + got.size);
+  const containment = hit / Math.min(want.size, got.size);
+  let score = 0.55 * dice + 0.45 * containment;
+  const wantMark = new Set([...want].filter(w => TITLE_DISTINGUISHING.has(w) || /^\d+$/.test(w)));
+  const gotMark = new Set([...got].filter(w => TITLE_DISTINGUISHING.has(w) || /^\d+$/.test(w)));
+  if ([...wantMark].some(w => !gotMark.has(w)) || [...gotMark].some(w => !wantMark.has(w)))
+    score = Math.min(score, 0.34); // trailer vs film, sequel number, reaction…: not the same video
+  if (hit / want.size < 0.5) score = Math.min(score, 0.34); // most of the core title missing
+  if (hit < 2 && !(want.size === 1 && got.size === 1)) score = Math.min(score, 0.34);
+  return score;
+}
+
 /* ---------- library: playlists + site stream extraction (pure, unit-tested) ---------- */
 function libTitleFromUrl(u) {
   try { const seg = decodeURIComponent(new URL(u).pathname.split("/").filter(Boolean).pop() || "");
@@ -284,7 +330,57 @@ function extractStreamLinks(html, baseUrl) {
   return out;
 }
 
-if (typeof module !== "undefined") module.exports = {parseLink, embedUrl, extractUrl, HOSTINGS, parsePlaylist, extractStreamLinks};
+
+/* ---------- custom HLS sources (pure, unit-tested) ---------- */
+function customSourceId(name, url) {
+  const slug = String(name || "source").toLowerCase().normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "").slice(0, 24) || "source";
+  let h = 2166136261;
+  for (const ch of String(url || "")) { h ^= ch.codePointAt(0); h = Math.imul(h, 16777619); }
+  return "custom-" + slug + "-" + (h >>> 0).toString(36);
+}
+function normalizeCustomSource(name, url) {
+  name = String(name || "").trim().replace(/\s+/g, " ").slice(0, 40);
+  const given = String(url || "").trim();
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(given) && !/^https?:\/\//i.test(given)) return null;
+  const raw = extractUrl(given);
+  if (!name || !raw) return null;
+  let u; try { u = new URL(raw); } catch { return null; }
+  if (!/^https?:$/.test(u.protocol)) return null;
+  return {id: customSourceId(name, u.href), name, url: u.href};
+}
+function sanitizeCustomSources(list) {
+  const out = [], seen = new Set();
+  (Array.isArray(list) ? list : []).forEach(x => {
+    const src = x && normalizeCustomSource(x.name, x.url);
+    if (src && !seen.has(src.url)) { seen.add(src.url); out.push(src); }
+  });
+  return out.slice(0, 50);
+}
+function bestTitleMatch(title, entries) {
+  let best = null, score = 0;
+  (entries || []).forEach(entry => {
+    const got = titleMatchScore(title, entry && entry.title);
+    if (got > score) { score = got; best = entry; }
+  });
+  return {entry: best, score, confident: !!best && score >= 0.5};
+}
+function customEntryVideo(source, entry) {
+  if (!source || !entry || !/^https?:\/\//i.test(entry.url || "")) return null;
+  const v = parseLink(entry.url) ||
+    {hosting:"file", kind:"page", id:entry.url, url:entry.url, start:0, title:""};
+  if (/\.m3u8(\?|$)/i.test(entry.url)) Object.assign(v, {hosting:"file", kind:"hls", id:entry.url});
+  v.url = entry.url;
+  v.title = String(entry.title || v.title || libTitleFromUrl(entry.url)).slice(0, 300);
+  v.sourceId = source.id;
+  v.sourceName = source.name;
+  return v;
+}
+
+if (typeof module !== "undefined") module.exports = {parseLink, embedUrl, extractUrl, HOSTINGS, parsePlaylist, extractStreamLinks,
+  coreTitle, titleMatchScore, customSourceId, normalizeCustomSource, sanitizeCustomSources,
+  bestTitleMatch, customEntryVideo};
 
 /* ---------- app (browser only) ---------- */
 if (typeof document !== "undefined") {
@@ -321,9 +417,16 @@ function cleanVideo(v) { // strip search-only fields before state broadcast
 function sanitizeVideo(v) { // guest actions are untrusted input on the host
   if (!v || !HOST_NAME[v.hosting]) return null;
   const url = /^https:\/\//i.test(v.url || "") ? v.url : "";
-  return {...cleanVideo(v), url, id: String(v.id ?? "").slice(0, 2000),
+  const out = {...cleanVideo(v), url, id: String(v.id ?? "").slice(0, 2000),
           title: String(v.title || "").slice(0, 300)};
+  // custom HLS source identity rides on a normal native file/HLS video
+  if (/^custom-[a-z0-9-]{1,60}$/.test(v.sourceId || "") && v.sourceName) {
+    out.sourceId = v.sourceId;
+    out.sourceName = String(v.sourceName).trim().slice(0, 40);
+  } else { delete out.sourceId; delete out.sourceName; }
+  return out;
 }
+const videoSourceName = v => (v && (v.sourceName || HOST_NAME[v.hosting])) || "";
 
 function freshState(code) {
   return {code, video:null, sources:[], queue:[], chat:[], playing:false,
@@ -597,7 +700,7 @@ function applyPlayer(force) {
                S.countdownEnd, v.title || ""].join("|"); // title in key: resolved titles must re-render
   if (!force && key === appliedKey) return;
   appliedKey = key;
-  const titleText = (v.title || HOST_NAME[v.hosting] || v.hosting) +
+  const titleText = (v.title || videoSourceName(v) || v.hosting) +
     (S.sources.length > 1 ? ` · source ${S.sources.findIndex(x => sameVideo(x, v))+1}/${S.sources.length}` : "");
   if ($("nowTitle").textContent !== titleText) $("nowTitle").textContent = titleText;
   const hn = hostingNote(v, S.playing);
@@ -661,7 +764,7 @@ function applyPlayer(force) {
   if ((v.hosting === "file" && (v.kind === "file" || v.kind === "hls")) || nativeSrc) {
     showOnly("nativeVideo");
     const el = $("nativeVideo"), src = nativeSrc || v.id;
-    setDiag({route: v.kind === "hls" ? "native HLS" : "native file", frame:"loading", error:"none"});
+    setDiag({route: (v.sourceName ? v.sourceName + " · " : "") + (v.kind === "hls" ? "native HLS" : "native file"), frame:"loading", error:"none"});
     if (el.dataset.src !== src) { el.dataset.src = src; el.src = src; }
     const seekPlay = () => { setDiag({frame:"loaded"});
       if (Math.abs(el.currentTime - pos) > 2) el.currentTime = pos;
@@ -680,11 +783,11 @@ function applyPlayer(force) {
     autoplay: S.playing && Date.now() >= S.countdownEnd});
   if (!src) { showOnly("stageEmpty"); $("stageEmpty").innerHTML =
       "This link cannot be embedded directly.<br><span>Open the original or find another source.</span>";
-    setDiag({route:HOST_NAME[v.hosting] || v.hosting, frame:"no embed", error:"none"}); return; }
+    setDiag({route:videoSourceName(v) || v.hosting, frame:"no embed", error:"none"}); return; }
   showOnly("frame");
   const fr = $("frame");
   setDiag({route:(route.adblock||route.vpn) && v.hosting === "youtube"
-      ? "mirror " + MIRROR : (HOST_NAME[v.hosting] || v.hosting) + " embed",
+      ? "mirror " + MIRROR  : (videoSourceName(v) || v.hosting) + " embed",
     frame:"loading", error:"none", player:"embed (state unknown)"});
   fr.onload = () => setDiag({frame:"loaded"});
   if (fr.dataset.src !== src) { fr.dataset.src = src; fr.src = src; }
@@ -802,7 +905,7 @@ function renderSources() {
   S.sources.forEach((s, i) => {
     const b = document.createElement("button");
     b.className = "chip" + (sameVideo(s, S.video) ? " active" : "");
-    b.textContent = "Switch to " + (HOST_NAME[s.hosting] || s.hosting);
+    b.textContent = "Switch to " + (videoSourceName(s) || s.hosting);
     b.setAttribute("aria-pressed", sameVideo(s, S.video));
     b.onclick = () => sendAction({type:"switchSource", video:s});
     row.appendChild(b);
@@ -816,13 +919,13 @@ function renderQueue() {
   if (!S || !S.queue.length) { q.innerHTML = '<p class="hint small">Empty. Add from search results with +Queue.</p>'; return; }
   S.queue.forEach((v, i) => {
     const d = document.createElement("div"); d.className = "qitem";
-    d.innerHTML = `<span>${esc(v.title || HOST_NAME[v.hosting])} <small>(${esc(HOST_NAME[v.hosting]||v.hosting)})</small></span>`;
+    d.innerHTML = `<span>${esc(v.title || videoSourceName(v))} <small>(${esc(videoSourceName(v)||v.hosting)})</small></span>`;
     const play = document.createElement("button"); play.textContent = "Play";
-    play.setAttribute("aria-label", "Play queued: " + (v.title || HOST_NAME[v.hosting]));
+    play.setAttribute("aria-label", "Play queued: " + (v.title || videoSourceName(v)));
     play.onclick = () => { sendAction({type:"queueRemove", index:i});
       sendAction({type:"stage", video:v}); sendAction({type:"start"}); };
     const del = document.createElement("button"); del.textContent = "✕";
-    del.setAttribute("aria-label", "Remove from queue: " + (v.title || HOST_NAME[v.hosting]));
+    del.setAttribute("aria-label", "Remove from queue: " + (v.title || videoSourceName(v)));
     del.onclick = () => sendAction({type:"queueRemove", index:i});
     d.append(play, del); q.appendChild(d);
   });
@@ -1036,9 +1139,31 @@ const HOST_SEARCH_URL = {
   wikimedia:q=>`https://commons.wikimedia.org/w/index.php?search=${q}`
 };
 function hostingMsg(html) { $("hostingMsg").innerHTML = html || ""; }
+
+/* Custom HLS sources: user-added hostings (name + playlist/catalog URL),
+   saved on this device, shown as chips beside the built-in 24. */
+let customSources = [];
+function loadCustomSources() {
+  try { customSources = sanitizeCustomSources(
+    JSON.parse(localStorage.getItem("utube-custom-sources") || "[]")); } catch { customSources = []; }
+}
+function saveCustomSources() {
+  try { localStorage.setItem("utube-custom-sources", JSON.stringify(customSources)); } catch {}
+}
+const customSourceById = id => customSources.find(s => s.id === id) || null;
+function hostingDisplayName(id) {
+  const c = customSourceById(id);
+  return c ? c.name : (HOST_NAME[id] || id);
+}
+function updateHostingsCount() {
+  $("hostingsToggle").firstChild.textContent =
+    `HOSTINGS (${HOSTINGS.length + customSources.length}) `;
+}
 function updateHostChips() {
   document.querySelectorAll("#hostings .host").forEach(b => {
-    const id = b.dataset.hosting, cur = !!(S && S.video && S.video.hosting === id);
+    const id = b.dataset.hosting;
+    const cur = !!(S && S.video && (S.video.sourceId === id ||
+      (!S.video.sourceId && S.video.hosting === id)));
     b.classList.toggle("current", cur);
     b.setAttribute("aria-pressed", cur);
     const st = hostCheck[id], dot = b.querySelector(".dot"), stat = b.querySelector(".hstat");
@@ -1046,9 +1171,151 @@ function updateHostChips() {
       : st && st.state === "checking" ? " checking"
       : HOST_WARN[id] ? " amber" : "");
     stat.textContent = st ? st.text : (HOST_WARN[id] || "");
-    b.setAttribute("aria-label", HOST_NAME[id] + (cur ? ", current source" : "") +
+    b.setAttribute("aria-label", hostingDisplayName(id) + (cur ? ", current source" : "") +
       ". Press to check it works" + (S && S.video ? " and switch source to it" : ""));
   });
+}
+function renderHostChips() {
+  const box = $("hostings"); box.innerHTML = "";
+  const chip = (id, name, custom) => {
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "host" + (custom ? " custom" : "");
+    b.dataset.hosting = id; b.setAttribute("role", "listitem");
+    b.innerHTML = `<i class="dot"></i>${esc(name)} <span class="hstat"></span>`;
+    b.onclick = () => custom ? pressCustomSource(custom) : pressHosting(id);
+    return b;
+  };
+  HOSTINGS.forEach(([id, name]) => box.appendChild(chip(id, name, null)));
+  customSources.forEach(src => {
+    const wrap = document.createElement("span"); wrap.className = "hostwrap";
+    wrap.appendChild(chip(src.id, src.name, src));
+    const rm = document.createElement("button");
+    rm.type = "button"; rm.className = "hostremove"; rm.textContent = "✕";
+    rm.title = "Remove source " + src.name;
+    rm.setAttribute("aria-label", "Remove custom source " + src.name);
+    rm.onclick = () => removeCustomSource(src);
+    wrap.appendChild(rm); box.appendChild(wrap);
+  });
+  updateHostingsCount(); updateHostChips();
+}
+function addCustomSourceFromForm() {
+  const src = normalizeCustomSource($("customSourceName").value, $("customSourceUrl").value);
+  if (!src) {
+    hostingMsg("Add source needs a name and a valid http(s) playlist/catalog URL.");
+    ($("customSourceName").value.trim() ? $("customSourceUrl") : $("customSourceName")).focus();
+    return;
+  }
+  const existing = customSources.find(s => s.url === src.url);
+  if (existing) {
+    hostingMsg(`${esc(existing.name)} is already a source here — press its chip to load and check it.`);
+    return;
+  }
+  customSources.push(src); saveCustomSources(); renderHostChips();
+  $("customSourceName").value = ""; $("customSourceUrl").value = "";
+  hostingMsg(`Source added: ${esc(src.name)}. Press its chip — it loads the catalog, checks it live` +
+    (S && S.video ? ", and switches this video to a confident title match." : " and opens its library."));
+}
+function removeCustomSource(src) {
+  customSources = customSources.filter(s => s.id !== src.id);
+  delete hostCheck[src.id];
+  saveCustomSources(); renderHostChips();
+  hostingMsg(`Source removed: ${esc(src.name)}. A video already playing from it keeps playing.`);
+}
+/* Load a custom catalog: reuse the Library playlist/site parsing.
+   Returns entries; throws on fetch/parse failure (caller shows CORS honesty). */
+async function loadCustomCatalog(src) {
+  const text = await fetchText(src.url);
+  if (/^\s*#EXTM3U/i.test(text) || /\.m3u8?(\?|$)/i.test(src.url)) {
+    const parsed = parsePlaylist(text, src.url);
+    if (parsed.type === "library" && parsed.entries.length) return parsed.entries;
+    if (parsed.type === "master" || parsed.type === "media")
+      return [{title: src.name, url: src.url, logo:"", group:"HLS", duration:null}];
+    const links = extractStreamLinks(text, src.url);
+    if (links.length) return links;
+    throw new Error("empty playlist");
+  }
+  const links = extractStreamLinks(text, src.url);
+  const pl = links.find(e => /\.m3u(\?|$)/i.test(e.url));
+  if (pl) {
+    try {
+      const parsed = parsePlaylist(await fetchText(pl.url), pl.url);
+      if (parsed.type === "library" && parsed.entries.length) return parsed.entries;
+    } catch { /* fall through to extracted stream links */ }
+  }
+  const streams = links.filter(e => !/\.m3u(\?|$)/i.test(e.url));
+  if (streams.length) return streams;
+  throw new Error("no stream links");
+}
+function showCustomLibrary(src, entries, filter, msg) {
+  setLibrary(entries, src.name, msg, {sourceId: src.id, sourceName: src.name});
+  if (window.__openLibrary) window.__openLibrary();
+  $("librarySearch").value = filter || "";
+  renderLibrary();
+  $("libraryToggle").scrollIntoView({block:"start", behavior:"smooth"});
+}
+async function pressCustomSource(src) {
+  const name = src.name;
+  hostCheck[src.id] = {state:"checking", text:"checking…"}; updateHostChips();
+  hostingMsg(`Loading ${esc(name)} catalog…`);
+  const t0 = performance.now();
+  let entries;
+  try {
+    entries = await loadCustomCatalog(src);
+  } catch {
+    hostCheck[src.id] = {state:"bad", text:"unreachable · CORS?"}; updateHostChips();
+    hostingMsg(`Could not read ${esc(name)} (${esc(src.url)}). The browser was not allowed to read it ` +
+      `(CORS, login, or the page builds links with scripts), or it has no playlist/stream links. ` +
+      `The source stays saved — fix the URL, or paste its playlist text/file in // LIBRARY instead; that always works.`);
+    return;
+  }
+  const ms = Math.round(performance.now() - t0);
+  hostCheck[src.id] = {state:"ok", text:`works ${ms}ms · ${entries.length} videos`};
+  updateHostChips();
+  if (!S || !S.video) {
+    showCustomLibrary(src, entries, "",
+      `${name} loaded: ${entries.length} videos · works ${ms}ms. Play one, or Queue all.`);
+    hostingMsg(`${esc(name)} works ${ms}ms · ${entries.length} videos — its library is open below.`);
+    return;
+  }
+  if (S.video.sourceId === src.id) {
+    hostingMsg(`${esc(name)} is the current source · works ${ms}ms · ${entries.length} videos.`);
+    return;
+  }
+  if (S.hostOnly && !me.host) {
+    hostingMsg(`Host-only room: only the host can switch source to ${esc(name)}. It works ${ms}ms · ${entries.length} videos.`);
+    return;
+  }
+  const existing = S.sources.find(s => s.sourceId === src.id);
+  if (existing) {
+    const pos = fmtTime(roomPos(Date.now()));
+    sendAction({type:"switchSource", video:existing});
+    hostingMsg(`Switched source to ${esc(name)} at ${pos} · works ${ms}ms.`);
+    note(`Source: ${name} at ${pos}.`);
+    return;
+  }
+  const title = searchableTitle(S.video);
+  if (!title) {
+    showCustomLibrary(src, entries, "",
+      `${name}: ${entries.length} videos. No usable title on the staged video to match by — pick one.`);
+    hostingMsg(`No usable title to search ${esc(name)} by — its library is open below, pick the same video there.`);
+    return;
+  }
+  const {entry, confident} = bestTitleMatch(title, entries);
+  if (confident && entry) {
+    const video = customEntryVideo(src, entry);
+    if (video) {
+      const pos = fmtTime(roomPos(Date.now()));
+      sendAction({type:"switchSource", video});
+      hostingMsg(`Switched to ${esc(name)} at ${pos}: “${esc(entry.title)}” — matched by title, check it is the same video. · works ${ms}ms`);
+      note(`Source: ${name} (title match) at ${pos}.`);
+      return;
+    }
+  }
+  const filter = coreTitle(title) || title;
+  showCustomLibrary(src, entries, filter,
+    `${name}: no confident match for “${title}”. Showing its entries filtered by “${filter}” — clear the search to see all ${entries.length}.`);
+  hostingMsg(`No confident ${esc(name)} match for “${esc(title)}” · works ${ms}ms · ${entries.length} videos. ` +
+    `Its entries are open in // LIBRARY, filtered by “${esc(filter)}” — Play the right one there.`);
 }
 async function checkHosting(id) {
   if (id === "file") {
@@ -1107,50 +1374,6 @@ function searchableTitle(v) {
       return meaningful.map(w => w[0].toUpperCase() + w.slice(1)).join(" ");
   }
   return "";
-}
-const TITLE_DROP = new Set(("the a an and or of to in on at for with by from " +
-  "official unofficial hd sd uhd fhd 4k 8k 1080p 720p 480p 360p 2160p 1440p fps " +
-  "short film movie video full watch online free download stream streaming " +
-  "foundation channel studios studio presents records media entertainment " +
-  "remastered restored edition version quality high definition").split(" "));
-const TITLE_DISTINGUISHING = new Set(("trailer teaser reaction review remix cover parody " +
-  "explained breakdown compilation clip clips highlights gameplay walkthrough lyrics " +
-  "karaoke instrumental nightcore edit fanmade behind scenes making interview").split(" "));
-const TITLE_NUMWORDS = {one:"1",two:"2",three:"3",four:"4",five:"5",six:"6",seven:"7",eight:"8",nine:"9",ten:"10"};
-function coreTitleTokens(t) {
-  // "Big Buck Bunny 60fps 4K - Official Blender Foundation Short Film" -> big/buck/bunny
-  const segments = String(t || "").split(/\s+[-\u2013\u2014|]\s+/);
-  const kept = segments.filter((seg, i) => {
-    if (i === 0) return true;
-    const words = seg.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
-    // drop trailing channel/marketing segments, unless they carry a distinguishing word (trailer…)
-    return !words.some(w => ["official","foundation","channel","studios","studio","presents","records","entertainment"].includes(w))
-      || words.some(w => TITLE_DISTINGUISHING.has(w));
-  });
-  const tokens = kept.join(" ").toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "")
-    .split(/[^\p{L}\p{N}]+/u).filter(Boolean)
-    .map(w => TITLE_NUMWORDS[w] || w)
-    .filter(w => (w.length >= 2 || /^\d$/.test(w)) && !TITLE_DROP.has(w)
-      && !/^\d{3,4}p$/.test(w) && !/^\d+k$/.test(w) && !/^\d+fps$/.test(w)
-      && !/^(19|20)\d{2}$/.test(w));
-  return new Set(tokens);
-}
-function coreTitle(t) { return [...coreTitleTokens(t)].join(" "); }
-function titleMatchScore(wantTitle, gotTitle) {
-  const want = coreTitleTokens(wantTitle), got = coreTitleTokens(gotTitle);
-  if (!want.size || !got.size) return 0;
-  let hit = 0; want.forEach(w => { if (got.has(w)) hit++; });
-  if (!hit) return 0;
-  const dice = 2 * hit / (want.size + got.size);
-  const containment = hit / Math.min(want.size, got.size);
-  let score = 0.55 * dice + 0.45 * containment;
-  const wantMark = new Set([...want].filter(w => TITLE_DISTINGUISHING.has(w) || /^\d+$/.test(w)));
-  const gotMark = new Set([...got].filter(w => TITLE_DISTINGUISHING.has(w) || /^\d+$/.test(w)));
-  if ([...wantMark].some(w => !gotMark.has(w)) || [...gotMark].some(w => !wantMark.has(w)))
-    score = Math.min(score, 0.34); // trailer vs film, sequel number, reaction…: not the same video
-  if (hit / want.size < 0.5) score = Math.min(score, 0.34); // most of the core title missing
-  if (hit < 2 && !(want.size === 1 && got.size === 1)) score = Math.min(score, 0.34);
-  return score;
 }
 async function pressHosting(id) {
   const name = HOST_NAME[id];
@@ -1233,24 +1456,20 @@ async function pressHosting(id) {
   await checkP;
 }
 function initHostings() {
-  const box = $("hostings");
-  HOSTINGS.forEach(([id, name]) => {
-    const b = document.createElement("button");
-    b.type = "button"; b.className = "host"; b.dataset.hosting = id;
-    b.setAttribute("role", "listitem");
-    b.innerHTML = `<i class="dot"></i>${esc(name)} <span class="hstat"></span>`;
-    b.onclick = () => pressHosting(id);
-    box.appendChild(b);
-  });
+  loadCustomSources();
+  renderHostChips();
   const toggle = $("hostingsToggle"), panel = $("hostingsPanel");
   const setOpen = open => {
     panel.classList.toggle("hidden", !open);
     toggle.setAttribute("aria-expanded", open);
     $("hostingsArrow").textContent = open ? "▾" : "▸";
-    toggle.firstChild.textContent = `HOSTINGS (${HOSTINGS.length}) `;
+    updateHostingsCount();
     try { localStorage.setItem("utube-hostings-open", open ? "1" : ""); } catch {}
   };
   toggle.onclick = () => setOpen(panel.classList.contains("hidden"));
+  $("customSourceAdd").onclick = addCustomSourceFromForm;
+  $("customSourceName").onkeydown = e => { if (e.key === "Enter") $("customSourceUrl").focus(); };
+  $("customSourceUrl").onkeydown = e => { if (e.key === "Enter") addCustomSourceFromForm(); };
   let open = false;
   try { open = !!localStorage.getItem("utube-hostings-open"); } catch {}
   setOpen(open);
@@ -1259,7 +1478,7 @@ function initHostings() {
 
 
 /* ---------- library: whole playlist / site, saved on this device ---------- */
-let library = {name:"", entries:[]};
+let library = {name:"", entries:[], sourceId:"", sourceName:""};
 function libraryMsg(t) { $("libraryMsg").textContent = t || ""; }
 function saveLibrary() {
   try { localStorage.setItem("utube-library", JSON.stringify(library)); }
@@ -1272,10 +1491,16 @@ function saveLibrary() {
 function loadLibrary() {
   try { const d = JSON.parse(localStorage.getItem("utube-library") || "null");
     if (d && Array.isArray(d.entries)) library = {name: String(d.name || ""),
+      sourceId: /^custom-[a-z0-9-]{1,60}$/.test(d.sourceId || "") ? d.sourceId : "",
+      sourceName: String(d.sourceName || "").slice(0, 40),
       entries: d.entries.filter(e => e && /^https?:\/\//i.test(e.url || "")).slice(0, 2000)};
   } catch {}
 }
 function entryVideo(e) {
+  if (library.sourceId && library.sourceName) {
+    const v = customEntryVideo({id: library.sourceId, name: library.sourceName}, e);
+    if (v) return v;
+  }
   const v = parseLink(e.url) || {hosting:"file", kind:"page", id:e.url, url:e.url, start:0};
   v.title = e.title || v.title || libTitleFromUrl(e.url);
   return v;
@@ -1284,7 +1509,18 @@ function ensureRoom() { if (!S) createRoom(null); }
 function filteredLibrary() {
   const q = $("librarySearch").value.trim().toLowerCase();
   if (!q) return library.entries;
-  return library.entries.filter(e => (e.title + " " + (e.group || "")).toLowerCase().includes(q));
+  const hay = e => (e.title + " " + (e.group || "")).toLowerCase();
+  const phrase = library.entries.filter(e => hay(e).includes(q));
+  if (phrase.length) return phrase;
+  // no phrase hit (e.g. filtered by a core title after a failed source match):
+  // show partial candidates, most shared words first, instead of an empty list
+  const tokens = [...coreTitleTokens(q)];
+  if (tokens.length < 2) return phrase;
+  return library.entries
+    .map(e => ({e, hits: tokens.filter(t => hay(e).includes(t)).length}))
+    .filter(x => x.hits > 0)
+    .sort((a, b) => b.hits - a.hits)
+    .map(x => x.e);
 }
 function renderLibrary() {
   $("libraryCount").textContent = library.entries.length ? `(${library.entries.length})` : "";
@@ -1316,8 +1552,10 @@ function renderLibrary() {
     more.textContent = `…and ${rows.length - 100} more — search to narrow.`; list.appendChild(more);
   }
 }
-function setLibrary(entries, name, msg) {
-  library = {name: name || "", entries: entries.slice(0, 2000)};
+function setLibrary(entries, name, msg, source) {
+  library = {name: name || "", entries: entries.slice(0, 2000),
+             sourceId: (source && source.sourceId) || "",
+             sourceName: (source && source.sourceName) || ""};
   saveLibrary(); renderLibrary();
   libraryMsg(msg || `Library loaded: ${library.entries.length} videos${name ? " · " + name : ""}. Play one, or Queue all.`);
 }
@@ -1417,7 +1655,7 @@ function initLibrary() {
     rows.forEach(e => sendAction({type:"queueAdd", video:entryVideo(e)}));
     libraryMsg(`Queued ${rows.length} videos${filteredLibrary().length > 50 ? " (first 50 of the filtered list)" : ""}.`);
   };
-  $("libraryClear").onclick = () => { library = {name:"", entries:[]};
+  $("libraryClear").onclick = () => { library = {name:"", entries:[], sourceId:"", sourceName:""};
     saveLibrary(); renderLibrary(); libraryMsg("Library cleared from this device."); };
 }
 
