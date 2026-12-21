@@ -798,11 +798,11 @@ function init() {
     createRoom(null, () => handleInput(text));
   };
   $("mainGo").onclick = () => startWith($("mainInput").value);
-  $("mainInput").onkeydown = e => e.key === "Enter" && startWith(e.target.value);
+  $("mainInput").onkeydown = e => { if (e.key === "Enter") startWith(e.target.value); };
   $("roomGo").onclick = () => handleInput($("roomInput").value);
-  $("roomInput").onkeydown = e => e.key === "Enter" && handleInput(e.target.value);
+  $("roomInput").onkeydown = e => { if (e.key === "Enter") handleInput(e.target.value); };
   $("joinBtn").onclick = () => joinRoom($("joinCode").value);
-  $("joinCode").onkeydown = e => e.key === "Enter" && joinRoom(e.target.value);
+  $("joinCode").onkeydown = e => { if (e.key === "Enter") joinRoom(e.target.value); };
   $("rejoinBtn").onclick = () => {
     const code = localStorage.getItem("utube-last-room") || "";
     if (!code) return;
@@ -864,7 +864,7 @@ function init() {
   const sendChat = () => { const t = $("chatInput").value.trim();
     if (t) { sendAction({type:"chat", text:t}); $("chatInput").value = ""; } };
   $("chatSend").onclick = sendChat;
-  $("chatInput").onkeydown = e => e.key === "Enter" && sendChat();
+  $("chatInput").onkeydown = e => { if (e.key === "Enter") sendChat(); };
 
   showRejoin();
   const hash = location.hash.replace("#", "").trim().toUpperCase();
