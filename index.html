@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Utube — watch together</title>
+<meta name="description" content="Minimal watch-together video aggregator. Paste a link, share a room code, watch in sync.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <div class="logo">U<span>tube</span></div>
+  <div id="clock" title="Room clock"><div id="clockFace"><i id="handH"></i><i id="handM"></i><i id="handS"></i><b></b></div><div id="clockText">--:--</div></div>
+</header>
+
+<main>
+  <!-- LOBBY -->
+  <section id="lobby">
+    <p class="hint">Paste a video link — or type words to search. One field, everything compact.</p>
+    <div class="row">
+      <input id="mainInput" type="text" inputmode="url" autocomplete="off" autocapitalize="off"
+             placeholder="Link or search words…" aria-label="Video link or search words">
+      <button id="mainGo" class="primary">Go</button>
+    </div>
+    <div class="row">
+      <input id="joinCode" type="text" autocomplete="off" autocapitalize="characters" maxlength="6"
+             placeholder="Room code" aria-label="Room code">
+      <button id="joinBtn">Join room</button>
+      <button id="rejoinBtn" class="hidden">Rejoin</button>
+    </div>
+    <div class="tests" aria-label="Playback tests">
+      <button data-test="yt">Test video</button>
+      <button data-test="file">Test file</button>
+      <button data-test="hls">Test HLS</button>
+      <button data-test="vimeo">Test embed</button>
+    </div>
+    <p class="hint small">Tests check playback technology on your device: YouTube embed · native mp4 · HLS stream · Vimeo embed.</p>
+    <div id="lobbyMsg" class="msg" role="status"></div>
+  </section>
+
+  <!-- ROOM -->
+  <section id="room" class="hidden">
+    <div class="roombar">
+      <button id="leaveBtn">← Lobby</button>
+      <div class="codebox">Room <strong id="roomCode">------</strong>
+        <button id="copyCode" title="Copy room code">Copy</button>
+        <button id="copyLink" title="Copy invite link">Link</button>
+      </div>
+      <div id="people" title="People in room">1</div>
+    </div>
+
+    <div id="stage">
+      <div id="playerBox">
+        <div id="ytBox" class="hidden"></div>
+        <video id="nativeVideo" class="hidden" controls playsinline preload="metadata"></video>
+        <iframe id="frame" class="hidden" allowfullscreen
+          allow="autoplay; encrypted-media; picture-in-picture; fullscreen; accelerometer; gyroscope"
+          referrerpolicy="strict-origin-when-cross-origin" title="Video player"></iframe>
+        <div id="stageEmpty">Paste a link or search below.<br><span>Every hosting plays inside this page where the hosting allows it.</span></div>
+        <div id="countdown" class="hidden"><div id="countNum">3</div></div>
+        <div id="joinPill" class="hidden"></div>
+      </div>
+      <div id="nowTitle"></div>
+      <div id="diag">route: — · player: — · frame: — · error: none</div>
+      <div id="frameNote" class="msg"></div>
+      <div class="controls">
+        <button id="startBtn" class="primary">Start</button>
+        <button id="pauseBtn">Pause</button>
+        <button id="syncBtn">Synchronize</button>
+        <button id="nextSourceBtn" class="hidden">Next source</button>
+        <label class="toggle"><input type="checkbox" id="hostOnly"> Host only</label>
+      </div>
+      <div class="controls">
+        <button id="adblockBtn" aria-pressed="false">Adblock</button>
+        <button id="vpnBtn" aria-pressed="false">VPN route</button>
+        <button id="copyDiag">Copy diag</button>
+        <a id="openOriginal" href="#" target="_blank" rel="noopener" class="btnlink hidden">Original ↗</a>
+      </div>
+      <p class="hint small">Adblock routes YouTube via an ad-free mirror. VPN route changes the mirror/host route only — a web page cannot change your device IP; a device VPN is the real fix.</p>
+      <div id="sourcesRow"></div>
+    </div>
+
+    <div class="row">
+      <input id="roomInput" type="text" inputmode="url" autocomplete="off" autocapitalize="off"
+             placeholder="Paste link or search words…" aria-label="Video link or search words">
+      <button id="roomGo" class="primary">Go</button>
+    </div>
+    <div class="row smallrow">
+      <label class="toggle"><input type="checkbox" id="everywhere" checked> Search everywhere</label>
+      <select id="oneSite" aria-label="Search one site"></select>
+      <button id="freeFilms">Free films</button>
+      <button id="findSources" class="hidden">Find sources</button>
+    </div>
+    <div id="searchMeta" class="hint small"></div>
+    <div id="results"></div>
+
+    <h2>Queue</h2>
+    <div id="queue"><p class="hint small">Empty. Add from search results with +Queue.</p></div>
+    <button id="playNext" class="hidden">Play next</button>
+
+    <h2>Chat</h2>
+    <div id="chatLog"></div>
+    <div class="row">
+      <input id="chatInput" type="text" maxlength="500" placeholder="Message…" aria-label="Chat message">
+      <button id="chatSend">Send</button>
+    </div>
+  </section>
+
+  <h2>Hostings</h2>
+  <div id="hostings"></div>
+  <p class="hint small">Green: embed expected to play in-page. Amber: known limit (labelled). Dots are honest labels, not live pings.</p>
+</main>
+
+<footer>Utube · static site, rooms peer-to-peer · no account, no tracking in this page</footer>
+
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
