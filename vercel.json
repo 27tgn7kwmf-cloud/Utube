@@ -8,7 +8,7 @@
       "headers": [
         { "key": "X-Content-Type-Options", "value": "nosniff" },
         { "key": "Referrer-Policy", "value": "strict-origin-when-cross-origin" },
-        { "key": "Permissions-Policy", "value": "autoplay=(self), encrypted-media=(self), picture-in-picture=(self), fullscreen=(self)" }
+        { "key": "Permissions-Policy", "value": "autoplay=*, encrypted-media=*, picture-in-picture=*, fullscreen=*" }
       ]
     },
     {

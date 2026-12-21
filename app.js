@@ -220,6 +220,7 @@ let route = {adblock:false, vpn:false};
 let diag = {route:"—", player:"—", frame:"—", error:"none"};
 let ytPlayer = null, ytReady = false, appliedKey = "", ytLoadedId = "";
 let lastSeekAt = 0, lastHostSyncAt = 0, wasCountdown = false, pillUntil = 0;
+let sigChat = "", sigQueue = "", sigSources = "", lastGuestPlayAt = 0, lastTapAt = 0;
 const sameVideo = (a, b) => !!a && !!b && a.hosting === b.hosting && String(a.id) === String(b.id);
 function cleanVideo(v) { // strip search-only fields before state broadcast
   if (!v) return v;
@@ -243,7 +244,9 @@ function roomPos(now) {
 }
 function setDiag(patch) {
   Object.assign(diag, patch);
-  $("diag").textContent = `route: ${diag.route} · player: ${diag.player} · frame: ${diag.frame} · error: ${diag.error}`;
+  const t = `route: ${diag.route} · player: ${diag.player} · frame: ${diag.frame} · error: ${diag.error}` +
+    (diag.tap ? ` · tap: ${diag.tap}` : "");
+  const el = $("diag"); if (el.textContent !== t) el.textContent = t;
 }
 
 /* ---------- PeerJS rooms ---------- */
@@ -442,9 +445,11 @@ function applyPlayer(force) {
                S.countdownEnd].join("|");
   if (!force && key === appliedKey) return;
   appliedKey = key;
-  $("nowTitle").textContent = (v.title || HOST_NAME[v.hosting] || v.hosting) +
+  const titleText = (v.title || HOST_NAME[v.hosting] || v.hosting) +
     (S.sources.length > 1 ? ` · source ${S.sources.findIndex(x => sameVideo(x, v))+1}/${S.sources.length}` : "");
-  $("frameNote").textContent = hostingNote(v);
+  if ($("nowTitle").textContent !== titleText) $("nowTitle").textContent = titleText;
+  const hn = hostingNote(v);
+  if ($("frameNote").textContent !== hn) $("frameNote").textContent = hn;
   const orig = $("openOriginal");
   orig.href = v.url || "#"; orig.classList.toggle("hidden", !v.url);
   $("nextSourceBtn").classList.toggle("hidden", S.sources.length < 2);
@@ -456,11 +461,14 @@ function applyPlayer(force) {
     loadYouTubeApi(() => {
       if (!S || !S.video || S.video.hosting !== "youtube") return;
       if (!ytPlayer) {
-        ytPlayer = new YT.Player("ytBox", {
+        ytPlayer = new YT.Player("ytInner", {
           videoId: v.id,
           playerVars: {playsinline:1, rel:0, origin:location.origin, start:Math.floor(pos)},
           events: {
             onReady: e => { ytReady = true; ytLoadedId = v.id; setDiag({frame:"loaded"});
+              try { const f = e.target.getIframe();
+                f.setAttribute("allow", "autoplay; encrypted-media; picture-in-picture; fullscreen");
+                f.setAttribute("playsinline", ""); f.title = "YouTube player"; } catch {}
               if (S && S.playing && Date.now() >= S.countdownEnd) e.target.playVideo();
               else e.target.pauseVideo(); },
             onStateChange: e => {
@@ -521,13 +529,15 @@ function syncLocalPlayer() {
   const cd = $("countdown");
   if (inCountdown) {
     cd.classList.remove("hidden");
-    $("countNum").textContent = Math.ceil((S.countdownEnd - now) / 1000);
+    const cn = String(Math.ceil((S.countdownEnd - now) / 1000));
+    if ($("countNum").textContent !== cn) $("countNum").textContent = cn;
   } else cd.classList.add("hidden");
   if (wasCountdown && !inCountdown) { appliedKey = ""; applyPlayer(true); }
   wasCountdown = inCountdown;
   const pill = $("joinPill");
   if (S.playing && !inCountdown && now < pillUntil) {
-    pill.textContent = "Room is at " + fmtTime(pos) + " — press play if paused";
+    const pt = "Room is at " + fmtTime(pos) + " — press play if paused";
+    if (pill.textContent !== pt) pill.textContent = pt;
     pill.classList.remove("hidden");
   } else pill.classList.add("hidden");
   const v = S.video, shouldPlay = S.playing && !inCountdown;
@@ -564,7 +574,7 @@ function syncLocalPlayer() {
         if (Math.abs(cur - pos) > 2.5 && now - lastSeekAt > 3000) {
           lastSeekAt = now; ytPlayer.seekTo(pos, true);
         }
-        if (ytPlayer.getPlayerState() !== 1 && ytPlayer.getPlayerState() !== 3) ytPlayer.playVideo();
+        if (ytPlayer.getPlayerState() !== 1 && ytPlayer.getPlayerState() !== 3 && now - lastGuestPlayAt > 1000) { lastGuestPlayAt = now; ytPlayer.playVideo(); }
       } else if (ytPlayer.getPlayerState() === 1) ytPlayer.pauseVideo();
     } catch {}
   }
@@ -589,8 +599,11 @@ function fmtTime(s) {
 /* ---------- render ---------- */
 function note(t) { $("frameNote").textContent = t || (S && S.video ? hostingNote(S.video) : ""); }
 function lobbyMsg(t) { $("lobbyMsg").textContent = t; }
-function renderPeople() { $("people").textContent = peopleCount + (peopleCount === 1 ? " person" : " people") + (me.host ? " · you host" : ""); }
+function renderPeople() { const t = peopleCount + (peopleCount === 1 ? " person" : " people") + (me.host ? " · you host" : "");
+  if ($("people").textContent !== t) $("people").textContent = t; }
 function renderSources() {
+  const sig = S ? S.sources.map(s => s.hosting + ":" + s.id).join(",") + "|" + (S.video ? S.video.hosting + ":" + S.video.id : "") : "";
+  if (sig === sigSources) return; sigSources = sig;
   const row = $("sourcesRow"); row.innerHTML = "";
   if (!S || S.sources.length < 2) return;
   S.sources.forEach((s, i) => {
@@ -603,8 +616,10 @@ function renderSources() {
   });
 }
 function renderQueue() {
-  const q = $("queue"); q.innerHTML = "";
+  const sig = S ? S.queue.map(v => v.hosting + ":" + v.id + ":" + (v.title || "")).join(",") : "";
   $("playNext").classList.toggle("hidden", !S || !S.queue.length);
+  if (sig === sigQueue) return; sigQueue = sig;
+  const q = $("queue"); q.innerHTML = "";
   if (!S || !S.queue.length) { q.innerHTML = '<p class="hint small">Empty. Add from search results with +Queue.</p>'; return; }
   S.queue.forEach((v, i) => {
     const d = document.createElement("div"); d.className = "qitem";
@@ -620,14 +635,17 @@ function renderQueue() {
   });
 }
 function renderChat() {
+  const chat = S ? S.chat : [];
+  const sig = chat.length + "|" + (chat.length ? chat[chat.length-1].from + ":" + chat[chat.length-1].text : "");
+  if (sig === sigChat) return; sigChat = sig;
   const log = $("chatLog");
-  log.innerHTML = (S ? S.chat : []).map(m => `<div><b>${esc(m.from)}</b> ${esc(m.text)}</div>`).join("");
+  log.innerHTML = chat.map(m => `<div><b>${esc(m.from)}</b> ${esc(m.text)}</div>`).join("");
   log.scrollTop = log.scrollHeight;
 }
 function renderAll() {
   if (!S) return;
-  $("roomCode").textContent = S.code;
-  $("hostOnly").checked = !!S.hostOnly;
+  if ($("roomCode").textContent !== S.code) $("roomCode").textContent = S.code;
+  if (document.activeElement !== $("hostOnly")) $("hostOnly").checked = !!S.hostOnly;
   $("hostOnly").disabled = !me.host;
   ["startBtn","pauseBtn","syncBtn"].forEach(id => $(id).disabled = !S.video);
   renderPeople(); renderQueue(); renderChat(); applyPlayer(false);
@@ -800,6 +818,21 @@ function init() {
   $("leaveBtn").onclick = leaveRoom;
   $("copyCode").onclick = e => S && copyText(S.code, e.target);
   $("copyLink").onclick = e => S && copyText(location.origin + location.pathname + "#" + S.code, e.target);
+  $("shareBtn").onclick = async e => {
+    if (!S) return;
+    const url = location.origin + location.pathname + "#" + S.code;
+    const data = {title: "Utube room " + S.code, text: "Watch together — Utube room " + S.code, url};
+    if (navigator.share && (!navigator.canShare || navigator.canShare(data))) {
+      try { await navigator.share(data); return; }
+      catch (err) { if (err && err.name === "AbortError") return; }
+    }
+    copyText(url, e.target); note("Invite link copied: " + url);
+  };
+  document.addEventListener("pointerdown", e => {
+    const now = Date.now(); if (now - lastTapAt < 300) return; lastTapAt = now;
+    const t = e.target.closest && e.target.closest("button,input,select,a,label");
+    if (t) setDiag({tap: t.id || t.tagName.toLowerCase()});
+  }, {capture:true, passive:true});
   $("startBtn").onclick = () => sendAction({type:"start"});
   $("pauseBtn").onclick = () => sendAction({type:"pause"});
   $("syncBtn").onclick = () => { appliedKey = ""; applyPlayer(true); syncLocalPlayer(); };
@@ -844,10 +877,11 @@ function init() {
     $("handS").style.transform = `rotate(${s*6}deg)`;
     $("handM").style.transform = `rotate(${m*6}deg)`;
     $("handH").style.transform = `rotate(${h*30}deg)`;
-    $("clockText").textContent = S && S.video
+    const ct = S && S.video
       ? fmtTime(roomPos(Date.now())) + (S.playing ? " ▶" : " ❚❚")
       : now.toTimeString().slice(0,5);
-    syncLocalPlayer();
+    if ($("clockText").textContent !== ct) $("clockText").textContent = ct;
+    try { syncLocalPlayer(); } catch {}
   }, 250);
 }
 document.addEventListener("DOMContentLoaded", init);

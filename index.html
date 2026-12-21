@@ -18,21 +18,21 @@
   <section id="lobby">
     <p class="hint">Paste a video link — or type words to search. One field, everything compact.</p>
     <div class="row">
-      <input id="mainInput" type="text" inputmode="url" autocomplete="off" autocapitalize="off"
+      <input id="mainInput" type="text" inputmode="search" enterkeyhint="go" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"
              placeholder="Link or search words…" aria-label="Video link or search words">
-      <button id="mainGo" class="primary">Go</button>
+      <button type="button" id="mainGo" class="primary">Go</button>
     </div>
     <div class="row">
       <input id="joinCode" type="text" autocomplete="off" autocapitalize="characters" maxlength="6"
              placeholder="Room code" aria-label="Room code">
-      <button id="joinBtn">Join room</button>
-      <button id="rejoinBtn" class="hidden">Rejoin</button>
+      <button type="button" id="joinBtn">Join room</button>
+      <button type="button" id="rejoinBtn" class="hidden">Rejoin</button>
     </div>
     <div class="tests" aria-label="Playback tests">
-      <button data-test="yt">Test video</button>
-      <button data-test="file">Test file</button>
-      <button data-test="hls">Test HLS</button>
-      <button data-test="vimeo">Test embed</button>
+      <button type="button" data-test="yt">Test video</button>
+      <button type="button" data-test="file">Test file</button>
+      <button type="button" data-test="hls">Test HLS</button>
+      <button type="button" data-test="vimeo">Test embed</button>
     </div>
     <p class="hint small">Tests check playback technology on your device: YouTube embed · native mp4 · HLS stream · Vimeo embed.</p>
     <div id="lobbyMsg" class="msg" role="status"></div>
@@ -41,17 +41,18 @@
   <!-- ROOM -->
   <section id="room" class="hidden">
     <div class="roombar">
-      <button id="leaveBtn">← Lobby</button>
+      <button type="button" id="leaveBtn">← Lobby</button>
       <div class="codebox">Room <strong id="roomCode">------</strong>
-        <button id="copyCode" title="Copy room code" aria-label="Copy room code">Copy</button>
-        <button id="copyLink" title="Copy invite link" aria-label="Copy invite link">Link</button>
+        <button type="button" id="copyCode" title="Copy room code" aria-label="Copy room code">Copy</button>
+        <button type="button" id="copyLink" title="Copy invite link" aria-label="Copy invite link">Link</button>
+        <button type="button" id="shareBtn" class="primary" title="Share this room" aria-label="Share this room">Share</button>
       </div>
       <div id="people" title="People in room">1</div>
     </div>
 
     <div id="stage">
       <div id="playerBox">
-        <div id="ytBox" class="hidden"></div>
+        <div id="ytBox" class="hidden"><div id="ytInner"></div></div>
         <video id="nativeVideo" class="hidden" controls playsinline preload="metadata" aria-label="Video player"></video>
         <iframe id="frame" class="hidden" allowfullscreen
           allow="autoplay; encrypted-media; picture-in-picture; fullscreen; accelerometer; gyroscope"
@@ -64,16 +65,16 @@
       <div id="diag">route: — · player: — · frame: — · error: none</div>
       <div id="frameNote" class="msg" role="status"></div>
       <div class="controls">
-        <button id="startBtn" class="primary">Start</button>
-        <button id="pauseBtn">Pause</button>
-        <button id="syncBtn">Synchronize</button>
-        <button id="nextSourceBtn" class="hidden">Next source</button>
+        <button type="button" id="startBtn" class="primary">Start</button>
+        <button type="button" id="pauseBtn">Pause</button>
+        <button type="button" id="syncBtn">Synchronize</button>
+        <button type="button" id="nextSourceBtn" class="hidden">Next source</button>
         <label class="toggle"><input type="checkbox" id="hostOnly"> Host only</label>
       </div>
       <div class="controls">
-        <button id="adblockBtn" aria-pressed="false">Adblock</button>
-        <button id="vpnBtn" aria-pressed="false">VPN route</button>
-        <button id="copyDiag">Copy diag</button>
+        <button type="button" id="adblockBtn" aria-pressed="false">Adblock</button>
+        <button type="button" id="vpnBtn" aria-pressed="false">VPN route</button>
+        <button type="button" id="copyDiag">Copy diag</button>
         <a id="openOriginal" href="#" target="_blank" rel="noopener" class="btnlink hidden">Original ↗</a>
       </div>
       <p class="hint small">Adblock routes YouTube via an ad-free mirror. VPN route changes the mirror/host route only — a web page cannot change your device IP; a device VPN is the real fix.</p>
@@ -81,28 +82,28 @@
     </div>
 
     <div class="row">
-      <input id="roomInput" type="text" inputmode="url" autocomplete="off" autocapitalize="off"
+      <input id="roomInput" type="text" inputmode="search" enterkeyhint="go" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"
              placeholder="Paste link or search words…" aria-label="Video link or search words">
-      <button id="roomGo" class="primary">Go</button>
+      <button type="button" id="roomGo" class="primary">Go</button>
     </div>
     <div class="row smallrow">
       <label class="toggle"><input type="checkbox" id="everywhere" checked> Search everywhere</label>
       <select id="oneSite" aria-label="Search one site"></select>
-      <button id="freeFilms">Free films</button>
-      <button id="findSources" class="hidden">Find sources</button>
+      <button type="button" id="freeFilms">Free films</button>
+      <button type="button" id="findSources" class="hidden">Find sources</button>
     </div>
     <div id="searchMeta" class="hint small" role="status" aria-live="polite"></div>
     <div id="results"></div>
 
     <h2>Queue</h2>
     <div id="queue"><p class="hint small">Empty. Add from search results with +Queue.</p></div>
-    <button id="playNext" class="hidden">Play next</button>
+    <button type="button" id="playNext" class="hidden">Play next</button>
 
     <h2>Chat</h2>
     <div id="chatLog" role="log" aria-label="Room chat"></div>
     <div class="row">
-      <input id="chatInput" type="text" maxlength="500" placeholder="Message…" aria-label="Chat message">
-      <button id="chatSend">Send</button>
+      <input id="chatInput" type="text" maxlength="500" enterkeyhint="send" autocomplete="off" autocapitalize="sentences" placeholder="Message…" aria-label="Chat message">
+      <button type="button" id="chatSend">Send</button>
     </div>
   </section>
 
