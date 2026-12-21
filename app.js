@@ -224,7 +224,7 @@ let sigChat = "", sigQueue = "", sigSources = "", lastGuestPlayAt = 0, lastTapAt
 let pendingStart = null;   // staged+started before PeerJS open; reapplied if room is recreated
 let roomReady = false;
 let ytPendingPrime = null; // {id,pos} prime queued until YT API/player ready
-let ytPrimed = false, ytForcePlayUntil = 0;
+let ytPrimed = false, ytForcePlayUntil = 0, countdownHoldUntil = 0; // post-zero grace: seek settles, host must not adopt primed position
 let lastPauseAt = 0, prevPlaying = null; // manual-pause grace: host tick must not resurrect playback
 const sameVideo = (a, b) => !!a && !!b && a.hosting === b.hosting && String(a.id) === String(b.id);
 function cleanVideo(v) { // strip search-only fields before state broadcast
@@ -384,8 +384,8 @@ function applyAction(a, fromHost, fromName) {
       const v = sanitizeVideo(a.video); if (!v) break;
       const pos = roomPos(now);
       if (!S.sources.some(x => sameVideo(x, v))) S.sources.push(v);
-      S.video = v; S.anchorPos = pos; S.anchorAt = now;
-      if (S.playing) S.countdownEnd = now + 1500;
+      S.video = v; S.anchorPos = pos; S.countdownEnd = S.playing ? now + 1500 : 0;
+      S.anchorAt = S.countdownEnd || now;
       break; }
     case "start":
       if (!S.video) break;
@@ -398,7 +398,8 @@ function applyAction(a, fromHost, fromName) {
       break;
     case "seek":
       if (!Number.isFinite(a.pos)) break;
-      S.anchorPos = Math.max(0, a.pos); S.anchorAt = now; if (S.playing) S.countdownEnd = now + 1200;
+      S.anchorPos = Math.max(0, a.pos); S.countdownEnd = S.playing ? now + 1200 : 0;
+      S.anchorAt = S.countdownEnd || now;
       break;
     case "queueAdd": { const v = sanitizeVideo(a.video); if (v && S.queue.length < 100) S.queue.push(v); break; }
     case "queueRemove":
@@ -611,10 +612,15 @@ function syncLocalPlayer() {
     if ($("countNum").textContent !== cn) $("countNum").textContent = cn;
   } else cd.classList.add("hidden");
   if (wasCountdown && !inCountdown) { appliedKey = ""; applyPlayer(true);
+    countdownHoldUntil = now + 2000; // primed player ran muted ahead of anchor; do not adopt it
     if (S.playing && S.video && S.video.hosting === "youtube" && ytPlayer && ytReady && !route.adblock && !route.vpn) {
       ytForcePlayUntil = now + 10000;
-      try { ytPlayer.unMute(); ytPlayer.seekTo(pos, true); if (S.playing) ytPlayer.playVideo(); } catch {}
+      try { ytPlayer.seekTo(S.anchorPos, true); ytPlayer.unMute(); ytPlayer.playVideo(); } catch {}
       ytPrimed = false;
+    }
+    if (S.playing && S.video && (S.video.hosting === "file" || S.video.hosting === "wikimedia")) {
+      const el = $("nativeVideo");
+      try { if (el.readyState >= 1) el.currentTime = S.anchorPos; el.play().catch(()=>{}); } catch {}
     } }
   wasCountdown = inCountdown;
   const pill = $("joinPill");
@@ -625,6 +631,7 @@ function syncLocalPlayer() {
   } else pill.classList.add("hidden");
   const v = S.video, shouldPlay = S.playing && !inCountdown;
   const ytActive = v.hosting === "youtube" && ytPlayer && ytReady && !route.adblock && !route.vpn;
+  if (inCountdown && ytActive && ytPrimed) { try { if (!ytPlayer.isMuted()) ytPlayer.mute(); } catch {} }
   const nativeActive = v.hosting === "file" || v.hosting === "wikimedia";
 
   // Host is authority: host seeking/pausing in the player itself propagates.
@@ -637,6 +644,11 @@ function syncLocalPlayer() {
         if (el.readyState >= 1) { cur = el.currentTime; state = el.paused ? 2 : 1; } }
     } catch {}
     if (cur !== null && state !== null && state !== 3) {
+      if (S.playing && now < countdownHoldUntil) {
+        if (Math.abs(cur - pos) > 1) { try { if (ytActive) ytPlayer.seekTo(pos, true);
+          else $("nativeVideo").currentTime = pos; } catch {} }
+        return;
+      }
       if (S.playing && ytActive && now < ytForcePlayUntil && (state === 2 || state === -1 || state === 5)) {
         try { ytPlayer.unMute(); ytPlayer.playVideo(); } catch {} return;
       }
@@ -666,7 +678,7 @@ function syncLocalPlayer() {
         if (Math.abs(cur - pos) > 2.5 && now - lastSeekAt > 3000) {
           lastSeekAt = now; ytPlayer.seekTo(pos, true);
         }
-        if (ytPrimed) { try { ytPlayer.unMute(); } catch {} ytPrimed = false; }
+        if (ytPrimed) { try { ytPlayer.seekTo(pos, true); ytPlayer.unMute(); } catch {} ytPrimed = false; }
         if (ytPlayer.getPlayerState() !== 1 && ytPlayer.getPlayerState() !== 3 && now - lastGuestPlayAt > 1000) { lastGuestPlayAt = now; ytPlayer.playVideo(); }
       } else if (!ytPrimed && ytPlayer.getPlayerState() === 1) ytPlayer.pauseVideo();
     } catch {}
