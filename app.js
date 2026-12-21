@@ -198,13 +198,19 @@ function fileWarning(v) {
   if (v.kind === "page") return "Generic page embed — plays only if that site allows framing.";
   return "";
 }
-function hostingNote(v) {
+const EMBED_HOSTINGS = new Set(["vimeo","twitch","tiktok","rutube","vk","ok","peertube",
+  "odysee","rumble","bitchute","streamable","archive","ted","niconico","bilibili","youku",
+  "instagram","x","kick","wikimedia"]);
+function hostingNote(v, playing) {
   if (v.hosting === "dailymotion") return "Dailymotion embeds currently answer 403 — in-page playback is blocked by Dailymotion. Use Original or another source.";
   if (v.hosting === "facebook") return "Facebook usually requires login inside the frame.";
   if (v.playlist) return "Playlist link: videos play in order on YouTube; paste a single video to sync precisely.";
   if ((v.hosting === "twitch" || v.hosting === "kick") && v.kind === "live")
     return "Live stream: the room clock counts from Start; everyone watches the live edge.";
-  return fileWarning(v);
+  const warn = fileWarning(v);
+  if (playing && EMBED_HOSTINGS.has(v.hosting))
+    return (warn ? warn + " " : "") + "Embed autoplay may start muted — tap the player for sound.";
+  return warn;
 }
 if (typeof module !== "undefined") module.exports = {parseLink, embedUrl, extractUrl, HOSTINGS};
 
@@ -522,7 +528,7 @@ function applyPlayer(force) {
   const titleText = (v.title || HOST_NAME[v.hosting] || v.hosting) +
     (S.sources.length > 1 ? ` · source ${S.sources.findIndex(x => sameVideo(x, v))+1}/${S.sources.length}` : "");
   if ($("nowTitle").textContent !== titleText) $("nowTitle").textContent = titleText;
-  const hn = hostingNote(v);
+  const hn = hostingNote(v, S.playing);
   if ($("frameNote").textContent !== hn) $("frameNote").textContent = hn;
   const orig = $("openOriginal");
   orig.href = v.url || "#"; orig.classList.toggle("hidden", !v.url);
@@ -712,7 +718,7 @@ function fmtTime(s) {
 }
 
 /* ---------- render ---------- */
-function note(t) { $("frameNote").textContent = t || (S && S.video ? hostingNote(S.video) : ""); }
+function note(t) { $("frameNote").textContent = t || (S && S.video ? hostingNote(S.video, S.playing) : ""); }
 function lobbyMsg(t) { $("lobbyMsg").textContent = t; }
 function renderPeople() { const t = peopleCount + (peopleCount === 1 ? " person" : " people") + (me.host ? " · you host" : "");
   if ($("people").textContent !== t) $("people").textContent = t; }
@@ -792,10 +798,13 @@ const SEARCHERS = {
       title:x.name, thumb:x.thumbnailPath ? "https://peertube.tv" + x.thumbnailPath : "",
       meta:"PeerTube · " + fmtTime(x.duration || 0)}));
   },
-  async archive(q) {
-    const d = await fetchJson("https://archive.org/advancedsearch.php?q=" +
+  async archive(q, onRetry) {
+    const url = "https://archive.org/advancedsearch.php?q=" +
       encodeURIComponent(q + " AND mediatype:movies") +
-      "&fl[]=identifier,title&rows=10&output=json", 12000); // Archive search is slow (6-13s live)
+      "&fl[]=identifier,title&rows=10&output=json";
+    let d;
+    try { d = await fetchJson(url, 12000); } // Archive search is slow (6-13s live)
+    catch { if (onRetry) onRetry(); d = await fetchJson(url, 20000); } // one longer retry before giving up
     return (d.response?.docs || []).map(x => ({hosting:"archive", id:x.identifier,
       url:"https://archive.org/details/" + x.identifier, start:0, title:x.title || x.identifier,
       thumb:"https://archive.org/services/img/" + x.identifier, meta:"Internet Archive"}));
@@ -975,11 +984,18 @@ async function checkHosting(id) {
   const api = {
     youtube: () => fetchJson(`https://${MIRROR}/api/v1/search?q=utube&type=video`, 7000),
     peertube: () => fetchJson("https://peertube.tv/api/v1/search/videos?search=utube&count=1", 7000),
-    archive: () => fetchJson("https://archive.org/advancedsearch.php?q=utube&fl[]=identifier&rows=1&output=json", 12000),
+    archive: ms => fetchJson("https://archive.org/advancedsearch.php?q=utube&fl[]=identifier&rows=1&output=json", ms || 12000),
     wikimedia: () => fetchJson("https://commons.wikimedia.org/w/api.php?action=query&list=search&srsearch=utube%20filetype%3Avideo&srnamespace=6&srlimit=1&format=json&origin=*", 7000)
   }[id];
   try {
-    if (api) await api();
+    if (api) {
+      try { await api(); }
+      catch (e) {
+        if (id !== "archive") throw e;
+        hostCheck[id] = {state:"checking", text:"slow, retrying…"}; updateHostChips();
+        await api(20000); // Archive: one longer retry, unreachable only after that
+      }
+    }
     else {
       const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 5000);
       try { await fetch(`https://${HOST_PROBE_DOMAIN[id]}/favicon.ico`,
@@ -1034,7 +1050,7 @@ async function pressHosting(id) {
     } else if (id === "file") {
       hostingMsg("Direct file / HLS: paste an .mp4 or .m3u8 link above.");
     } else {
-      hostingMsg(`${esc(name)} has no public search API, so there is no in-page search for it here — paste a ${esc(name)} link above and it plays in the room.${HOST_WARN[id] ? ` Known limit: ${esc(HOST_WARN[id])}.` : ""}${searchLink("")}`);
+      hostingMsg(`${esc(name)} has no in-page search here — paste a ${esc(name)} link above and it plays in the room.${HOST_WARN[id] ? ` Known limit: ${esc(HOST_WARN[id])}.` : ""}${searchLink("")}`);
     }
     const input = S ? $("roomInput") : $("mainInput");
     input.focus(); input.scrollIntoView({block:"center", behavior:"smooth"});
@@ -1063,7 +1079,10 @@ async function pressHosting(id) {
   if (SEARCHERS[id] && !generic) {
     hostingMsg(`Searching ${esc(name)} for “${esc(title)}”…`);
     try {
-      const results = await SEARCHERS[id](title);
+      const results = await SEARCHERS[id](title, () => {
+        hostCheck[id] = {state:"checking", text:"slow, retrying…"}; updateHostChips();
+        hostingMsg(`${esc(name)} is slow — retrying once with a longer wait…`);
+      });
       const want = titleTokens(title);
       let best = null, bestScore = 0;
       results.forEach(r => {
@@ -1081,7 +1100,7 @@ async function pressHosting(id) {
         hostingMsg(`No confident ${esc(name)} match for “${esc(title)}”.${searchLink(title)} Or paste a ${esc(name)} link above.`);
       }
     } catch {
-      hostingMsg(`${esc(name)} search did not answer.${searchLink(title)} Or paste a ${esc(name)} link above.`);
+      hostingMsg(`${esc(name)} search did not answer${id === "archive" ? " even after a retry" : ""}.${searchLink(title)} Or paste a ${esc(name)} link above.`);
     }
     await checkP; return;
   }
@@ -1092,7 +1111,7 @@ async function pressHosting(id) {
   }
   hostingMsg(generic
     ? `No usable title to search ${esc(name)} by. Paste a ${esc(name)} link above, or search words first.${searchLink(title)}`
-    : `${esc(name)} has no public search API, so I cannot find and switch to it automatically.${HOST_WARN[id] ? ` Known limit: ${esc(HOST_WARN[id])}.` : ""}${searchLink(title)} Find it there, paste the ${esc(name)} link above, and it switches at the room second.`);
+    : `${esc(name)} has no in-page search here, so I cannot find and switch to it automatically.${HOST_WARN[id] ? ` Known limit: ${esc(HOST_WARN[id])}.` : ""}${["vk","facebook","instagram","x","tiktok"].includes(id) ? ` ${esc(name)} search may ask to log in.` : ""}${searchLink(title)}${HOST_SEARCH_URL[id] ? " Find it there, paste" : " Paste"} the ${esc(name)} link above, and it switches at the room second.`);
   $("roomInput").focus();
   await checkP;
 }

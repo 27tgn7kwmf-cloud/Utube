@@ -5,8 +5,10 @@ code, everyone watches in sync. Black/white/hairlines/one red, iPhone-friendly.
 
 **This repository is private and code-only. There is no GitHub Pages deploy**
 (Pages needs a public repo on the free plan, and this project stays private).
-The site is a plain static build with no build step, so it can later deploy
-from this private repo to Vercel or an own server unchanged.
+The site is a plain static build with no build step. It is deployed at
+**https://utube-rho.vercel.app** (Vercel project `utube`). Vercel is not
+linked to this private repo (no GitHub login connection), so deploys are
+manual file deploys of the same five files; pushes alone do not redeploy.
 
 ## Files
 
@@ -38,9 +40,20 @@ Safari, live streams sync to the live edge.
 
 Search uses CORS-friendly public APIs (an Invidious mirror for YouTube,
 PeerTube, Internet Archive, Wikimedia Commons) and says plainly when a
-source does not answer. The Adblock button routes YouTube via an ad-free
-mirror; the VPN-route button changes the mirror/host route only — a web page
-cannot change your device IP.
+source does not answer. Internet Archive search is slow, so it gets one
+retry with a longer timeout before being reported unreachable. The Adblock
+button routes YouTube via an ad-free mirror; the VPN-route button changes
+the mirror/host route only — a web page cannot change your device IP.
+
+The 24 hostings hide behind a collapsible `// HOSTINGS (24)` list. Pressing
+a server checks it live (real API search for YouTube/PeerTube/Archive/
+Wikimedia, honestly labelled reachability probe for the rest) and switches
+the staged source to that server at the room second when it can: from the
+sources list, or by title match on API hostings. Non-API hostings (VK,
+Vimeo, Rutube, …) have no in-page search here — the press gives a search
+link (some may ask to log in) and a pasted link then plays in the room.
+VK embeds go through `vkvideo.ru` (video and clip links, hash preserved).
+Embed autoplay may start muted; the UI says to tap the player for sound.
 
 ## Run locally
 
@@ -52,12 +65,14 @@ python3 -m http.server 8000
 Note: YouTube embeds and PeerJS need an http(s) origin; opening `index.html`
 as a `file://` URL will not work properly.
 
-## Deploy options (later, from this private repo)
+## Deploy
 
-- **Vercel** (recommended) — vercel.com → Add New → Project → import this
-  private repo (authorize the Vercel GitHub app for it), framework preset
-  "Other", build command empty, output directory = repo root. `vercel.json`
-  already sets clean URLs and headers. Every push to `main` redeploys.
+- **Vercel** (current, utube-rho.vercel.app) — manual file deploy of
+  `index.html`, `style.css`, `app.js`, `README.md`, `vercel.json` to the
+  `utube` project, production target, framework preset "Other".
+  `vercel.json` sets clean URLs and headers. If a GitHub login connection
+  is added to Vercel later, importing this private repo would make pushes
+  to `main` redeploy automatically; until then they do not.
   Rooms keep working via PeerJS; HTTPS from Vercel satisfies WebRTC.
 - **Own server / Oracle** — serve the three files with any static server
   (nginx/Caddy) over HTTPS. HTTPS is required for WebRTC in most browsers.
