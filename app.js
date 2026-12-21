@@ -212,7 +212,79 @@ function hostingNote(v, playing) {
     return (warn ? warn + " " : "") + "Embed autoplay may start muted — tap the player for sound.";
   return warn;
 }
-if (typeof module !== "undefined") module.exports = {parseLink, embedUrl, extractUrl, HOSTINGS};
+
+/* ---------- library: playlists + site stream extraction (pure, unit-tested) ---------- */
+function libTitleFromUrl(u) {
+  try { const seg = decodeURIComponent(new URL(u).pathname.split("/").filter(Boolean).pop() || "");
+    return seg.replace(/\.(m3u8?|mp4|webm|mov|m4v|ogv|mkv)$/i, "").replace(/[_-]+/g, " ").trim() || u;
+  } catch { return u; }
+}
+function resolveLibUrl(u, base) {
+  u = String(u || "").trim().replace(/^["']|["']$/g, "");
+  if (!u) return "";
+  try { return new URL(u, base || undefined).href; } catch { return ""; }
+}
+function parseExtinf(line) {
+  // #EXTINF:-1 tvg-logo="…" group-title="Films",Title  (comma outside quotes)
+  let inQ = false, cut = -1;
+  for (let i = 8; i < line.length; i++) {
+    if (line[i] === '"') inQ = !inQ;
+    else if (line[i] === "," && !inQ) { cut = i; break; }
+  }
+  const head = cut >= 0 ? line.slice(0, cut) : line;
+  const title = cut >= 0 ? line.slice(cut + 1).trim() : "";
+  const attr = name => { const m = head.match(new RegExp(name + '="([^"]*)"', "i")); return m ? m[1] : ""; };
+  const dur = parseFloat((head.match(/^#EXTINF:\s*(-?[\d.]+)/i) || [])[1]);
+  return {title: title || attr("tvg-name"), logo: attr("tvg-logo"),
+          group: attr("group-title"), duration: Number.isFinite(dur) ? dur : null};
+}
+function parsePlaylist(text, baseUrl) {
+  // -> {type:"library"|"master"|"media"|"empty", entries:[{title,url,logo,group}], variants}
+  const lines = String(text || "").replace(/^﻿/, "").split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  const isMaster = lines.some(l => /^#EXT-X-STREAM-INF/i.test(l));
+  const isMedia = lines.some(l => /^#EXT-X-(TARGETDURATION|MEDIA-SEQUENCE)/i.test(l));
+  const entries = [], seen = new Set();
+  let pending = null, variants = 0;
+  for (const line of lines) {
+    if (/^#EXT-X-STREAM-INF/i.test(line)) { variants++; pending = {variant:true}; continue; }
+    if (/^#EXTINF/i.test(line)) { pending = parseExtinf(line); continue; }
+    if (line.startsWith("#")) continue;
+    const url = resolveLibUrl(line, baseUrl);
+    if (!url || !/^https?:\/\//i.test(url)) { pending = null; continue; }
+    if (pending && pending.variant) { pending = null; continue; } // master variant, not a library item
+    if (!seen.has(url)) { seen.add(url);
+      entries.push({title: (pending && pending.title) || libTitleFromUrl(url), url,
+                    logo: (pending && pending.logo) || "", group: (pending && pending.group) || "",
+                    duration: pending ? pending.duration : null}); }
+    pending = null;
+    if (entries.length >= 2000) break;
+  }
+  if (isMaster) return {type:"master", entries:[], variants};
+  if (!entries.length) return {type:"empty", entries:[], variants:0};
+  // A media playlist is ONE video: segments (.ts/.m4s/…) or HLS segment headers.
+  const seg = entries.filter(e => /\.(ts|m4s|aac|mp3|vtt)(\?|$)/i.test(e.url)).length;
+  const iptv = entries.some(e => e.group || e.logo || e.duration === -1);
+  if (!iptv && (isMedia || seg >= Math.ceil(entries.length / 2)))
+    return {type:"media", entries:[], variants:0};
+  return {type:"library", entries, variants:0};
+}
+function extractStreamLinks(html, baseUrl) {
+  // .m3u8/.m3u/.mp4/… links hiding in a site page (attrs, JSON, player config)
+  const text = String(html || "")
+    .replace(/\\\//g, "/").replace(/&amp;/gi, "&").replace(/\\u0026/gi, "&");
+  const re = /(?:https?:\/\/[^\s"'<>\\)]+|\/[^\s"'<>\\)]+|[A-Za-z0-9_\-.\/]+)\.(?:m3u8|m3u|mp4|webm|mov|m4v)(?:\?[^\s"'<>\\)]*)?/gi;
+  const out = [], seen = new Set();
+  let m;
+  while ((m = re.exec(text)) && out.length < 500) {
+    const url = resolveLibUrl(m[0].replace(/[.,;]+$/, ""), baseUrl);
+    if (!url || !/^https?:\/\//i.test(url) || seen.has(url)) continue;
+    seen.add(url);
+    out.push({title: libTitleFromUrl(url), url, logo:"", group:"", duration:null});
+  }
+  return out;
+}
+
+if (typeof module !== "undefined") module.exports = {parseLink, embedUrl, extractUrl, HOSTINGS, parsePlaylist, extractStreamLinks};
 
 /* ---------- app (browser only) ---------- */
 if (typeof document !== "undefined") {
@@ -244,12 +316,12 @@ let lastPauseAt = 0, prevPlaying = null; // manual-pause grace: host tick must n
 const sameVideo = (a, b) => !!a && !!b && a.hosting === b.hosting && String(a.id) === String(b.id);
 function cleanVideo(v) { // strip search-only fields before state broadcast
   if (!v) return v;
-  const {alsoOn, thumb, meta, ...rest} = v; return rest;
+  const {alsoOn, thumb, meta, logo, group, ...rest} = v; return rest;
 }
 function sanitizeVideo(v) { // guest actions are untrusted input on the host
   if (!v || !HOST_NAME[v.hosting]) return null;
   const url = /^https:\/\//i.test(v.url || "") ? v.url : "";
-  return {...cleanVideo(v), url, id: String(v.id ?? "").slice(0, 500),
+  return {...cleanVideo(v), url, id: String(v.id ?? "").slice(0, 2000),
           title: String(v.title || "").slice(0, 300)};
 }
 
@@ -875,6 +947,10 @@ function stageWithSources(v, autoplay, sources) {
 function handleInput(text) {
   text = (text || "").trim();
   if (!text) return;
+  if (/\.m3u(\?|$)/i.test(text) && extractUrl(text)) {
+    if (window.__openLibrary) window.__openLibrary();
+    $("libraryUrl").value = extractUrl(text); addLibraryFromUrl(text); return;
+  }
   const v = parseLink(text);
   const looksLink = /https?:\/\/|\.[a-z]{2,}\//i.test(text);
   if (v && looksLink) {
@@ -1181,9 +1257,174 @@ function initHostings() {
   updateHostChips();
 }
 
+
+/* ---------- library: whole playlist / site, saved on this device ---------- */
+let library = {name:"", entries:[]};
+function libraryMsg(t) { $("libraryMsg").textContent = t || ""; }
+function saveLibrary() {
+  try { localStorage.setItem("utube-library", JSON.stringify(library)); }
+  catch { // quota: keep the first 500 rather than losing everything
+    try { library.entries = library.entries.slice(0, 500);
+      localStorage.setItem("utube-library", JSON.stringify(library));
+      libraryMsg("Library too big for device storage — kept first 500 entries."); } catch {}
+  }
+}
+function loadLibrary() {
+  try { const d = JSON.parse(localStorage.getItem("utube-library") || "null");
+    if (d && Array.isArray(d.entries)) library = {name: String(d.name || ""),
+      entries: d.entries.filter(e => e && /^https?:\/\//i.test(e.url || "")).slice(0, 2000)};
+  } catch {}
+}
+function entryVideo(e) {
+  const v = parseLink(e.url) || {hosting:"file", kind:"page", id:e.url, url:e.url, start:0};
+  v.title = e.title || v.title || libTitleFromUrl(e.url);
+  return v;
+}
+function ensureRoom() { if (!S) createRoom(null); }
+function filteredLibrary() {
+  const q = $("librarySearch").value.trim().toLowerCase();
+  if (!q) return library.entries;
+  return library.entries.filter(e => (e.title + " " + (e.group || "")).toLowerCase().includes(q));
+}
+function renderLibrary() {
+  $("libraryCount").textContent = library.entries.length ? `(${library.entries.length})` : "";
+  const list = $("libraryList"); list.innerHTML = "";
+  if (!library.entries.length) {
+    list.innerHTML = '<p class="hint small">Empty. Add a playlist/site URL, playlist text, or a file above.</p>';
+    return;
+  }
+  const rows = filteredLibrary();
+  if (library.name) {
+    const h = document.createElement("p"); h.className = "hint small";
+    h.textContent = library.name + " · " + rows.length + " shown"; list.appendChild(h);
+  }
+  rows.slice(0, 100).forEach(e => {
+    const d = document.createElement("div"); d.className = "libitem";
+    const logo = /^https:\/\//i.test(e.logo || "") ? `<img loading="lazy" src="${esc(e.logo)}" alt="" onerror="this.remove()">` : "";
+    d.innerHTML = `${logo}<div class="lt"><b>${esc(e.title)}</b><span>${esc(e.group || (/\.m3u8(\?|$)/i.test(e.url) ? "HLS" : "file"))}</span></div>`;
+    const play = document.createElement("button"); play.textContent = "Play";
+    play.setAttribute("aria-label", "Play from library: " + e.title);
+    play.onclick = () => { ensureRoom(); stageWithSources(entryVideo(e), true); };
+    const que = document.createElement("button"); que.textContent = "+Queue";
+    que.setAttribute("aria-label", "Queue from library: " + e.title);
+    que.onclick = () => { ensureRoom(); sendAction({type:"queueAdd", video:entryVideo(e)});
+      libraryMsg("Queued: " + e.title); };
+    d.append(play, que); list.appendChild(d);
+  });
+  if (rows.length > 100) {
+    const more = document.createElement("p"); more.className = "hint small";
+    more.textContent = `…and ${rows.length - 100} more — search to narrow.`; list.appendChild(more);
+  }
+}
+function setLibrary(entries, name, msg) {
+  library = {name: name || "", entries: entries.slice(0, 2000)};
+  saveLibrary(); renderLibrary();
+  libraryMsg(msg || `Library loaded: ${library.entries.length} videos${name ? " · " + name : ""}. Play one, or Queue all.`);
+}
+async function fetchText(url, ms) {
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), ms || 15000);
+  try { const r = await fetch(url, {signal:ctl.signal});
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    return (await r.text()).slice(0, 5000000);
+  } finally { clearTimeout(t); }
+}
+const CORS_HINT = "The browser was not allowed to read it (CORS, login, or the page builds links with scripts). " +
+  "Paste the playlist text or a playlist file above instead — that always works — or paste a direct .m3u8 link.";
+function ingestLibraryText(text, baseUrl, name) {
+  const looksHtml = /<\s*(html|video|source|script)[\s>]/i.test(text);
+  if (!looksHtml) {
+    const parsed = parsePlaylist(text, baseUrl);
+    if (parsed.type === "library") { setLibrary(parsed.entries, name); return true; }
+    if (parsed.type === "master" || parsed.type === "media") {
+      if (baseUrl) { // one video, not a library: play it as such
+        ensureRoom();
+        const v = {hosting:"file", kind:"hls", id:baseUrl, url:baseUrl, start:0,
+                   title: libTitleFromUrl(baseUrl)};
+        stageWithSources(v, true);
+        libraryMsg(`That ${parsed.type} playlist is one video${parsed.variants ? ` (${parsed.variants} quality variants)` : ""} — playing it, not adding a library.`);
+      } else libraryMsg(`That is a ${parsed.type} playlist = one video. Paste its URL above to play it; a library playlist has #EXTINF entries with titles.`);
+      return true;
+    }
+  }
+  const links = extractStreamLinks(text, baseUrl);
+  if (links.length) { setLibrary(links, name,
+    `Extracted ${links.length} stream links${name ? " from " + name : ""}. Play one, or Queue all.`); return true; }
+  libraryMsg("No playlist entries or stream links found in that. " + CORS_HINT);
+  return false;
+}
+async function addLibraryFromUrl(raw) {
+  const url = extractUrl(raw || "");
+  if (!url) { libraryMsg("Paste a playlist (.m3u/.m3u8) or site URL first."); return; }
+  const btn = $("libraryAddUrl"); btn.disabled = true;
+  libraryMsg("Fetching " + url + " …");
+  try {
+    const text = await fetchText(url);
+    if (/^\s*#EXTM3U/i.test(text) || /\.m3u8?(\?|$)/i.test(url)) {
+      if (ingestLibraryText(text, url, libTitleFromUrl(url))) return;
+    } else {
+      // site page: extract stream links; a linked .m3u is the real library
+      const links = extractStreamLinks(text, url);
+      const pl = links.find(e => /\.m3u(\?|$)/i.test(e.url));
+      if (pl) {
+        try { const ptext = await fetchText(pl.url);
+          if (parsePlaylist(ptext, pl.url).type === "library" &&
+              ingestLibraryText(ptext, pl.url, libTitleFromUrl(pl.url))) return;
+        } catch { /* fall through to the extracted links */ }
+      }
+      if (links.length) { setLibrary(links, new URL(url).hostname,
+        `Extracted ${links.length} stream links from ${new URL(url).hostname}. Play one, or Queue all.`); return; }
+      libraryMsg("No .m3u8/.mp4 links found in that page. " + CORS_HINT); return;
+    }
+  } catch {
+    if (/\.m3u8(\?|$)/i.test(url))
+      libraryMsg("Could not fetch that playlist to check it (" + "CORS or offline). It may still play as one video — paste it in the main field. For a library, paste the playlist text/file here.");
+    else libraryMsg("Could not read " + url + ". " + CORS_HINT);
+  } finally { btn.disabled = false; }
+}
+function initLibrary() {
+  loadLibrary(); renderLibrary();
+  const toggle = $("libraryToggle"), panel = $("libraryPanel");
+  const setOpen = open => {
+    panel.classList.toggle("hidden", !open);
+    toggle.setAttribute("aria-expanded", open);
+    $("libraryArrow").textContent = open ? "▾" : "▸";
+    try { localStorage.setItem("utube-library-open", open ? "1" : ""); } catch {}
+  };
+  toggle.onclick = () => setOpen(panel.classList.contains("hidden"));
+  let open = false;
+  try { open = !!localStorage.getItem("utube-library-open") || library.entries.length > 0; } catch {}
+  setOpen(open);
+  window.__openLibrary = () => setOpen(true);
+  $("libraryAddUrl").onclick = () => addLibraryFromUrl($("libraryUrl").value);
+  $("libraryUrl").onkeydown = e => { if (e.key === "Enter") addLibraryFromUrl(e.target.value); };
+  $("libraryAddText").onclick = () => {
+    const t = $("libraryText").value.trim();
+    if (!t) { libraryMsg("Paste playlist text first."); return; }
+    if (ingestLibraryText(t, "", "pasted text")) $("libraryText").value = "";
+  };
+  $("libraryFile").onchange = async e => {
+    const f = e.target.files && e.target.files[0]; if (!f) return;
+    try { ingestLibraryText(await f.text(), "", f.name); }
+    catch { libraryMsg("Could not read that file."); }
+    e.target.value = "";
+  };
+  $("librarySearch").oninput = renderLibrary;
+  $("libraryQueueAll").onclick = () => {
+    const rows = filteredLibrary().slice(0, 50);
+    if (!rows.length) { libraryMsg("Nothing to queue — add a library first."); return; }
+    ensureRoom();
+    rows.forEach(e => sendAction({type:"queueAdd", video:entryVideo(e)}));
+    libraryMsg(`Queued ${rows.length} videos${filteredLibrary().length > 50 ? " (first 50 of the filtered list)" : ""}.`);
+  };
+  $("libraryClear").onclick = () => { library = {name:"", entries:[]};
+    saveLibrary(); renderLibrary(); libraryMsg("Library cleared from this device."); };
+}
+
 /* ---------- wiring ---------- */
 function init() {
   initHostings();
+  initLibrary();
   const sel = $("oneSite");
   Object.keys(SEARCHERS).forEach(k => {
     const o = document.createElement("option"); o.value = k; o.textContent = HOST_NAME[k]; sel.appendChild(o);

@@ -55,6 +55,15 @@ link (some may ask to log in) and a pasted link then plays in the room.
 VK embeds go through `vkvideo.ru` (video and clip links, hash preserved).
 Embed autoplay may start muted; the UI says to tap the player for sound.
 
+The collapsible `// LIBRARY` adds a whole library, not one video: paste a
+playlist URL (.m3u/.m3u8), a site page URL (stream links are extracted from
+the page when the browser is allowed to read it; CORS/login/script-built
+pages get an honest message), playlist text, or a playlist file. A
+master/media .m3u8 is one video and plays as such; an EXTINF playlist
+(titles, logos, groups) becomes a searchable list with Play / +Queue per
+entry and Queue all (first 50). The library persists in localStorage on
+that device only; HLS entries play in the native player.
+
 ## Run locally
 
 ```sh

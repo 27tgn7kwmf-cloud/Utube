@@ -102,3 +102,17 @@ button.host.current .hstat{color:var(--red)}
 .dot.bad{background:#555}
 .dot.checking{background:var(--amber)}
 #hostingMsg a{color:#fff}
+
+/* library */
+#libraryToggle{width:100%;justify-content:flex-start;margin:20px 0 8px;font-family:var(--mono);font-size:11px;letter-spacing:.18em;color:var(--mut);background:none;border:0;border-bottom:1px solid var(--line);border-radius:0;padding:0 2px}
+#libraryToggle::before{content:"// ";color:var(--red)}
+#libraryArrow{color:var(--red);margin-left:6px}
+#libraryCount{color:#fff}
+#libraryPanel{padding:2px 0 4px}
+#libraryText{width:100%;background:#0d0d0d;color:var(--fg);border:1px solid var(--line);border-radius:4px;padding:10px 12px;font:13px var(--mono);resize:vertical}
+.filebtn{cursor:pointer}
+.libitem{display:flex;gap:8px;align-items:center;padding:7px 0;border-top:1px solid var(--line)}
+.libitem img{width:44px;height:28px;object-fit:contain;background:#161616;border-radius:3px;flex:none}
+.libitem .lt{flex:1;min-width:0}.libitem .lt b{display:block;font-weight:600;overflow-wrap:anywhere}
+.libitem .lt span{color:var(--mut);font-size:12px;font-family:var(--mono)}
+.libitem button{min-height:44px;font-size:13px;padding:0 12px;flex:none}

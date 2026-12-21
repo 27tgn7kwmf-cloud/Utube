@@ -107,6 +107,29 @@
     </div>
   </section>
 
+  <button type="button" id="libraryToggle" aria-expanded="false" aria-controls="libraryPanel">LIBRARY <span id="libraryCount"></span> <span id="libraryArrow">▸</span></button>
+  <div id="libraryPanel" class="hidden">
+    <p class="hint small">Add a whole library, not one video: a playlist URL (.m3u / .m3u8), a site page URL (stream links are extracted if the site lets the browser read it), playlist text, or a playlist file. A master/media .m3u8 is one video and plays as such; an EXTINF playlist becomes the list below. Saved on this device only.</p>
+    <div class="row">
+      <input id="libraryUrl" type="text" inputmode="url" enterkeyhint="go" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"
+             placeholder="Playlist or site URL…" aria-label="Playlist or site URL">
+      <button type="button" id="libraryAddUrl" class="primary">Add</button>
+    </div>
+    <textarea id="libraryText" rows="3" placeholder="…or paste playlist text (#EXTM3U…) / stream links here" aria-label="Paste playlist text"></textarea>
+    <div class="row">
+      <button type="button" id="libraryAddText">Add text</button>
+      <label class="btnlink filebtn">Playlist file<input id="libraryFile" type="file" accept=".m3u,.m3u8,.txt,text/plain" class="hidden"></label>
+      <button type="button" id="libraryQueueAll">Queue all (50)</button>
+      <button type="button" id="libraryClear">Clear</button>
+    </div>
+    <div id="libraryMsg" class="msg" role="status" aria-live="polite"></div>
+    <div class="row">
+      <input id="librarySearch" type="text" inputmode="search" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"
+             placeholder="Search library…" aria-label="Search library">
+    </div>
+    <div id="libraryList"></div>
+  </div>
+
   <button type="button" id="hostingsToggle" aria-expanded="false" aria-controls="hostingsPanel">HOSTINGS (24) <span id="hostingsArrow">▸</span></button>
   <div id="hostingsPanel" class="hidden">
     <div id="hostings" role="list" aria-label="Supported hostings"></div>
