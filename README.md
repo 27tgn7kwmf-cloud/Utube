@@ -13,6 +13,7 @@ from this private repo to Vercel or an own server unchanged.
 - `index.html` — page structure
 - `style.css` — all styling
 - `app.js` — link parser, players, PeerJS rooms, search (no secrets, no keys)
+- `vercel.json` — static deploy config for Vercel (headers, clean URLs, no-cache for app files)
 
 ## How rooms work without a server
 
@@ -53,8 +54,11 @@ as a `file://` URL will not work properly.
 
 ## Deploy options (later, from this private repo)
 
-- **Vercel** — import the private repo, framework preset "Other", no build
-  command, output directory = repo root. Rooms keep working via PeerJS.
+- **Vercel** (recommended) — vercel.com → Add New → Project → import this
+  private repo (authorize the Vercel GitHub app for it), framework preset
+  "Other", build command empty, output directory = repo root. `vercel.json`
+  already sets clean URLs and headers. Every push to `main` redeploys.
+  Rooms keep working via PeerJS; HTTPS from Vercel satisfies WebRTC.
 - **Own server / Oracle** — serve the three files with any static server
   (nginx/Caddy) over HTTPS. HTTPS is required for WebRTC in most browsers.
 - If rooms ever need to survive the host leaving, add a small realtime

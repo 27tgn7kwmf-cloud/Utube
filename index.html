@@ -10,7 +10,7 @@
 <body>
 <header>
   <div class="logo">U<span>tube</span></div>
-  <div id="clock" title="Room clock"><div id="clockFace"><i id="handH"></i><i id="handM"></i><i id="handS"></i><b></b></div><div id="clockText">--:--</div></div>
+  <div id="clock" title="Room clock" role="timer" aria-label="Room clock"><div id="clockFace" aria-hidden="true"><i id="handH"></i><i id="handM"></i><i id="handS"></i><b></b></div><div id="clockText">--:--</div></div>
 </header>
 
 <main>
@@ -43,8 +43,8 @@
     <div class="roombar">
       <button id="leaveBtn">← Lobby</button>
       <div class="codebox">Room <strong id="roomCode">------</strong>
-        <button id="copyCode" title="Copy room code">Copy</button>
-        <button id="copyLink" title="Copy invite link">Link</button>
+        <button id="copyCode" title="Copy room code" aria-label="Copy room code">Copy</button>
+        <button id="copyLink" title="Copy invite link" aria-label="Copy invite link">Link</button>
       </div>
       <div id="people" title="People in room">1</div>
     </div>
@@ -52,17 +52,17 @@
     <div id="stage">
       <div id="playerBox">
         <div id="ytBox" class="hidden"></div>
-        <video id="nativeVideo" class="hidden" controls playsinline preload="metadata"></video>
+        <video id="nativeVideo" class="hidden" controls playsinline preload="metadata" aria-label="Video player"></video>
         <iframe id="frame" class="hidden" allowfullscreen
           allow="autoplay; encrypted-media; picture-in-picture; fullscreen; accelerometer; gyroscope"
           referrerpolicy="strict-origin-when-cross-origin" title="Video player"></iframe>
         <div id="stageEmpty">Paste a link or search below.<br><span>Every hosting plays inside this page where the hosting allows it.</span></div>
-        <div id="countdown" class="hidden"><div id="countNum">3</div></div>
-        <div id="joinPill" class="hidden"></div>
+        <div id="countdown" class="hidden" role="status" aria-live="polite" aria-label="Starting countdown"><div id="countNum">3</div></div>
+        <div id="joinPill" class="hidden" role="status"></div>
       </div>
       <div id="nowTitle"></div>
       <div id="diag">route: — · player: — · frame: — · error: none</div>
-      <div id="frameNote" class="msg"></div>
+      <div id="frameNote" class="msg" role="status"></div>
       <div class="controls">
         <button id="startBtn" class="primary">Start</button>
         <button id="pauseBtn">Pause</button>
@@ -91,7 +91,7 @@
       <button id="freeFilms">Free films</button>
       <button id="findSources" class="hidden">Find sources</button>
     </div>
-    <div id="searchMeta" class="hint small"></div>
+    <div id="searchMeta" class="hint small" role="status" aria-live="polite"></div>
     <div id="results"></div>
 
     <h2>Queue</h2>
@@ -99,7 +99,7 @@
     <button id="playNext" class="hidden">Play next</button>
 
     <h2>Chat</h2>
-    <div id="chatLog"></div>
+    <div id="chatLog" role="log" aria-label="Room chat"></div>
     <div class="row">
       <input id="chatInput" type="text" maxlength="500" placeholder="Message…" aria-label="Chat message">
       <button id="chatSend">Send</button>
@@ -107,7 +107,7 @@
   </section>
 
   <h2>Hostings</h2>
-  <div id="hostings"></div>
+  <div id="hostings" role="list" aria-label="Supported hostings"></div>
   <p class="hint small">Green: embed expected to play in-page. Amber: known limit (labelled). Dots are honest labels, not live pings.</p>
 </main>
 

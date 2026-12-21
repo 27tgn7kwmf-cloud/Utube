@@ -1,6 +1,6 @@
 "use strict";
 /* Utube — static watch-together aggregator.
-   Frontend: GitHub Pages. Rooms: PeerJS public broker (WebRTC data channels),
+   Frontend: static (private repo, deploy anywhere). Rooms: PeerJS public broker (WebRTC data channels),
    host is authoritative. No server, no account, no secrets in this file. */
 
 const MIRROR = "yt.chocolatemoo53.com"; // verified ad-free YouTube mirror (2026-12-21)
@@ -45,7 +45,8 @@ function parseLink(text) {
       !host.endsWith("wikimedia.org") && !host.endsWith("wikipedia.org"))
     return out("file", raw, {kind:"file"});
   if (/\.m3u8(\?|$)/i.test(raw)) return out("file", raw, {kind:"hls"});
-  if (host === "youtu.be") return out("youtube", p.slice(1).split("/")[0]);
+  if (host === "youtu.be") { const id = p.slice(1).split("/")[0];
+    return /^[\w-]{6,}$/.test(id) ? out("youtube", id) : null; }
   if (host.endsWith("youtube.com") || host === "youtube-nocookie.com") {
     if (q.get("v")) return out("youtube", q.get("v"));
     if ((m = p.match(/^\/(shorts|embed|live|v)\/([\w-]{6,})/))) return out("youtube", m[2]);
@@ -62,7 +63,9 @@ function parseLink(text) {
   }
   if (host.endsWith("twitch.tv")) {
     if ((m = p.match(/^\/videos\/(\d+)/))) return out("twitch", m[1], {kind:"vod"});
-    if ((m = p.match(/^\/([a-z0-9_]+)/i))) return out("twitch", m[1], {kind:"live"});
+    if ((m = p.match(/^\/([a-z0-9_]+)/i)) &&
+        !/^(directory|settings|subscriptions|inventory|wallet|drops|search|login|signup)$/i.test(m[1]))
+      return out("twitch", m[1], {kind:"live"});
     return null;
   }
   if (host.endsWith("tiktok.com")) {
@@ -97,7 +100,7 @@ function parseLink(text) {
     return null;
   }
   if (host.endsWith("ted.com")) {
-    if ((m = p.match(/\/talks\/([\w-]+)/))) return out("ted", m[1]);
+    if ((m = p.match(/\/talks\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?([\w-]+)/i))) return out("ted", m[1]);
     return null;
   }
   if (host.endsWith("nicovideo.jp") || host === "nico.ms") {
@@ -122,7 +125,11 @@ function parseLink(text) {
     if ((m = p.match(/\/status\/(\d+)/))) return out("x", m[1]);
     return null;
   }
-  if (host.endsWith("kick.com")) return out("kick", p.replace(/^\//, "").split("/")[0], {kind:"live"});
+  if (host.endsWith("kick.com")) {
+    const ch = p.replace(/^\//, "").split("/")[0];
+    return ch && !/^(categories|following|search|login|signup)$/i.test(ch)
+      ? out("kick", ch, {kind:"live"}) : null;
+  }
   if (host.endsWith("wikimedia.org") || host.endsWith("wikipedia.org")) {
     if ((m = p.match(/File:([^/?#]+)/))) return out("wikimedia", decodeURIComponent(m[1]));
     return null;
@@ -137,39 +144,40 @@ function embedUrl(v, opts) {
   opts = opts || {};
   const t = Math.max(0, Math.floor(opts.start || 0));
   const parent = opts.parent || "";
+  const ap = opts.autoplay === false ? 0 : 1; // paused/countdown embeds must not autoplay
   switch (v.hosting) {
     case "youtube":
-      if (opts.mirror) return `https://${MIRROR}/embed/${v.id}?autoplay=1&start=${t}`;
-      return `https://www.youtube-nocookie.com/embed/${v.id}?autoplay=1&playsinline=1&rel=0&start=${t}`;
-    case "vimeo": return `https://player.vimeo.com/video/${v.id}?autoplay=1${v.hash ? "&h=" + v.hash : ""}#t=${t}s`;
-    case "dailymotion": return `https://www.dailymotion.com/embed/video/${v.id}?autoplay=1&start=${t}`;
+      if (opts.mirror) return `https://${MIRROR}/embed/${v.id}?autoplay=${ap}&start=${t}`;
+      return `https://www.youtube-nocookie.com/embed/${v.id}?autoplay=${ap}&playsinline=1&rel=0&start=${t}`;
+    case "vimeo": return `https://player.vimeo.com/video/${v.id}?autoplay=${ap}${v.hash ? "&h=" + v.hash : ""}#t=${t}s`;
+    case "dailymotion": return `https://www.dailymotion.com/embed/video/${v.id}?autoplay=${ap}&start=${t}`;
     case "twitch": return v.kind === "vod"
-      ? `https://player.twitch.tv/?video=${v.id}&parent=${parent}&autoplay=true&time=${t}s`
-      : `https://player.twitch.tv/?channel=${v.id}&parent=${parent}&autoplay=true`;
+      ? `https://player.twitch.tv/?video=${v.id}&parent=${parent}&autoplay=${ap ? "true" : "false"}&time=${t}s`
+      : `https://player.twitch.tv/?channel=${v.id}&parent=${parent}&autoplay=${ap ? "true" : "false"}`;
     case "tiktok": return v.id ? `https://www.tiktok.com/embed/v2/${v.id}` : "";
     case "rutube": return `https://rutube.ru/play/embed/${v.id}${v.priv ? "?p=" + v.priv : ""}`;
     case "vk": { const [oid, id] = v.id.split("_");
-      return `https://vk.com/video_ext.php?oid=${oid}&id=${id}&autoplay=1&t=${t}`; }
-    case "ok": return `https://ok.ru/videoembed/${v.id}?autoplay=1`;
+      return `https://vk.com/video_ext.php?oid=${oid}&id=${id}&autoplay=${ap}&t=${t}`; }
+    case "ok": return `https://ok.ru/videoembed/${v.id}?autoplay=${ap}`;
     case "peertube": { try { const u = new URL(v.page || v.id);
       const id = u.pathname.split("/").filter(Boolean).pop();
-      return `${u.origin}/videos/embed/${id}?autoplay=1&start=${t}s`; } catch { return ""; } }
+      return `${u.origin}/videos/embed/${id}?autoplay=${ap}&start=${t}s`; } catch { return ""; } }
     case "odysee": return `https://odysee.com/$/embed/${v.id}`;
-    case "rumble": return v.id ? `https://rumble.com/embed/${v.id}/?autoplay=2` : "";
+    case "rumble": return v.id ? `https://rumble.com/embed/${v.id}/?autoplay=${ap ? 2 : 0}` : "";
     case "bitchute": return `https://www.bitchute.com/embed/${v.id}/`;
-    case "streamable": return `https://streamable.com/e/${v.id}?autoplay=1`;
-    case "archive": return `https://archive.org/embed/${encodeURIComponent(v.id)}?autoplay=1`;
+    case "streamable": return `https://streamable.com/e/${v.id}?autoplay=${ap}`;
+    case "archive": return `https://archive.org/embed/${encodeURIComponent(v.id)}?autoplay=${ap}`;
     case "ted": return `https://embed.ted.com/talks/${v.id}`;
-    case "niconico": return `https://embed.nicovideo.jp/watch/${v.id}?autoplay=1`;
+    case "niconico": return `https://embed.nicovideo.jp/watch/${v.id}?autoplay=${ap}`;
     case "bilibili": return v.id.startsWith("BV")
-      ? `https://player.bilibili.com/player.html?bvid=${v.id}&autoplay=1&t=${t}`
-      : `https://player.bilibili.com/player.html?aid=${v.id.slice(2)}&autoplay=1&t=${t}`;
+      ? `https://player.bilibili.com/player.html?bvid=${v.id}&autoplay=${ap}&t=${t}`
+      : `https://player.bilibili.com/player.html?aid=${v.id.slice(2)}&autoplay=${ap}&t=${t}`;
     case "youku": return `https://player.youku.com/embed/${v.id}`;
-    case "facebook": return `https://www.facebook.com/plugins/video.php?href=${encodeURIComponent(v.page || v.url)}&autoplay=true`;
+    case "facebook": return `https://www.facebook.com/plugins/video.php?href=${encodeURIComponent(v.page || v.url)}&autoplay=${ap ? "true" : "false"}`;
     case "instagram": return `https://www.instagram.com/reel/${v.id}/embed`;
     case "x": return `https://platform.twitter.com/embed/Tweet.html?id=${v.id}`;
-    case "kick": return `https://player.kick.com/${v.id}?autoplay=true`;
-    case "wikimedia": return `https://commons.wikimedia.org/wiki/File:${encodeURIComponent(v.id)}?embedplayer=yes`;
+    case "kick": return `https://player.kick.com/${v.id}?autoplay=${ap ? "true" : "false"}`;
+    case "wikimedia": return `https://commons.wikimedia.org/wiki/Special:FilePath/${encodeURIComponent(v.id)}`;
     default: return v.url || "";
   }
 }
@@ -210,7 +218,19 @@ let me = {host:false, name:"guest-" + Math.random().toString(36).slice(2,6)};
 let peer = null, conns = [], hostConn = null, peopleCount = 1;
 let route = {adblock:false, vpn:false};
 let diag = {route:"—", player:"—", frame:"—", error:"none"};
-let ytPlayer = null, ytReady = false, appliedKey = "";
+let ytPlayer = null, ytReady = false, appliedKey = "", ytLoadedId = "";
+let lastSeekAt = 0, lastHostSyncAt = 0, wasCountdown = false, pillUntil = 0;
+const sameVideo = (a, b) => !!a && !!b && a.hosting === b.hosting && String(a.id) === String(b.id);
+function cleanVideo(v) { // strip search-only fields before state broadcast
+  if (!v) return v;
+  const {alsoOn, thumb, meta, ...rest} = v; return rest;
+}
+function sanitizeVideo(v) { // guest actions are untrusted input on the host
+  if (!v || !HOST_NAME[v.hosting]) return null;
+  const url = /^https:\/\//i.test(v.url || "") ? v.url : "";
+  return {...cleanVideo(v), url, id: String(v.id ?? "").slice(0, 500),
+          title: String(v.title || "").slice(0, 300)};
+}
 
 function freshState(code) {
   return {code, video:null, sources:[], queue:[], chat:[], playing:false,
@@ -239,15 +259,33 @@ function broadcast() {
 }
 function sendAction(action) {
   if (me.host) applyAction(action, true);
+  else if (S && S.hostOnly && action.type !== "chat" && action.type !== "title")
+    note("Host only room — only the host can control playback.");
   else if (hostConn) hostConn.send({type:"action", action, from:me.name});
+}
+function loadPeer(cb) { // CDN fallback: unpkg -> jsdelivr
+  if (typeof Peer !== "undefined") return cb(true);
+  const srcs = ["https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js",
+                "https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"];
+  const next = i => {
+    if (typeof Peer !== "undefined") return cb(true);
+    if (i >= srcs.length) return cb(false);
+    const el = document.createElement("script");
+    el.src = srcs[i]; el.onload = () => next(i + 1); el.onerror = () => next(i + 1);
+    document.head.appendChild(el);
+  };
+  next(0);
 }
 function createRoom(code, then) {
   code = code || makeCode();
   me.host = true; S = freshState(code);
   enterRoomUI();
-  if (typeof Peer === "undefined") { note("PeerJS failed to load — room works locally only."); then && then(); return; }
+  let thenDone = false;
+  const finish = () => { if (!thenDone) { thenDone = true; then && then(); } };
+  loadPeer(ok => {
+  if (!ok) { note("PeerJS failed to load — room works locally only."); finish(); return; }
   peer = new Peer(peerId(code));
-  peer.on("open", () => { note(""); then && then(); });
+  peer.on("open", () => { note(""); finish(); });
   peer.on("connection", c => {
     conns.push(c); peopleCount = conns.length + 1;
     c.on("data", d => {
@@ -258,36 +296,49 @@ function createRoom(code, then) {
     renderPeople();
   });
   peer.on("error", e => {
-    if (e.type === "unavailable-id") { peer.destroy(); createRoom(makeCode(), then); }
-    else note("Room network: " + e.type + " — local playback still works.");
+    if (e.type === "unavailable-id" && !thenDone) { peer.destroy(); createRoom(makeCode(), then); }
+    else { note("Room network: " + e.type + " — local playback still works."); finish(); }
+  });
+  setTimeout(finish, 6000); // never lose the staged video to a slow broker
   });
 }
 function joinRoom(code) {
   code = code.trim().toUpperCase();
   if (!/^[A-Z0-9]{4,8}$/.test(code)) { lobbyMsg("Room code looks wrong."); return; }
   me.host = false;
-  if (typeof Peer === "undefined") { lobbyMsg("PeerJS failed to load — cannot join."); return; }
+  loadPeer(ok => {
+  if (!ok) { lobbyMsg("PeerJS failed to load — cannot join."); return; }
   peer = new Peer();
   peer.on("open", () => {
     hostConn = peer.connect(peerId(code), {reliable:true});
-    const timer = setTimeout(() => lobbyMsg("Room " + code + " not found — host may be offline."), 8000);
+    const timer = setTimeout(() => {
+      lobbyMsg("Room " + code + " not found — host may be offline.");
+      try { peer.destroy(); } catch {} peer = null;
+    }, 8000);
     hostConn.on("open", () => { clearTimeout(timer); hostConn.send({type:"hello", from:me.name}); });
     hostConn.on("data", d => {
       if (d.type === "state") {
         const first = !S;
         S = d.state; peopleCount = d.people || 1;
+        if (first && S.playing) pillUntil = Date.now() + 10000;
         if (first) enterRoomUI();
         renderAll();
       }
     });
     hostConn.on("close", () => note("Host disconnected. Your player keeps its position; rejoin when the host is back."));
   });
-  peer.on("error", e => lobbyMsg("Join failed: " + e.type));
+  peer.on("error", e => {
+    lobbyMsg(e.type === "peer-unavailable"
+      ? "Room " + code + " not found — host may be offline." : "Join failed: " + e.type);
+  });
+  });
 }
 function leaveRoom() {
   try { peer && peer.destroy(); } catch {}
   peer = null; conns = []; hostConn = null;
-  if (S) localStorage.setItem("utube-last-room", S.code);
+  stopAllPlayers();
+  if (S) { localStorage.setItem("utube-last-room", S.code);
+           localStorage.setItem("utube-last-host", me.host ? "1" : ""); }
   S = null; appliedKey = "";
   $("room").classList.add("hidden"); $("lobby").classList.remove("hidden");
   history.replaceState(null, "", location.pathname);
@@ -298,48 +349,65 @@ function enterRoomUI() {
   $("roomCode").textContent = S.code;
   history.replaceState(null, "", "#" + S.code);
   localStorage.setItem("utube-last-room", S.code);
+  localStorage.setItem("utube-last-host", me.host ? "1" : "");
   renderAll();
 }
 
 /* ---------- actions (host applies) ---------- */
 function applyAction(a, fromHost, fromName) {
   if (!S) return;
-  if (!fromHost && S.hostOnly && a.type !== "chat") return; // host-only rooms
+  if (!fromHost && S.hostOnly && a.type !== "chat" && a.type !== "title") return; // host-only rooms
   const now = Date.now();
   switch (a.type) {
-    case "stage":
-      S.video = a.video; S.sources = a.sources || [a.video];
-      S.playing = false; S.anchorPos = a.video.start || 0; S.anchorAt = now; S.countdownEnd = 0;
-      break;
-    case "addSource":
-      if (!S.sources.some(s => s.hosting === a.video.hosting && s.id === a.video.id)) S.sources.push(a.video);
-      break;
+    case "stage": {
+      const v = sanitizeVideo(a.video); if (!v) break;
+      S.video = v;
+      S.sources = (Array.isArray(a.sources) ? a.sources : [v]).slice(0,12).map(sanitizeVideo).filter(Boolean);
+      if (!S.sources.some(x => sameVideo(x, v))) S.sources.unshift(v);
+      a = {...a, video: v};
+      S.playing = false; S.anchorPos = v.start || 0; S.anchorAt = now; S.countdownEnd = 0;
+      break; }
+    case "addSource": {
+      const v = sanitizeVideo(a.video);
+      if (v && !S.sources.some(s => sameVideo(s, v))) S.sources.push(v);
+      break; }
     case "switchSource": {
+      const v = sanitizeVideo(a.video); if (!v) break;
       const pos = roomPos(now);
-      S.video = a.video; S.anchorPos = pos; S.anchorAt = now;
+      if (!S.sources.some(x => sameVideo(x, v))) S.sources.push(v);
+      S.video = v; S.anchorPos = pos; S.anchorAt = now;
       if (S.playing) S.countdownEnd = now + 1500;
       break; }
     case "start":
+      if (!S.video) break;
+      pillUntil = now + 8000;
       S.anchorPos = roomPos(now); S.countdownEnd = now + 3000; S.anchorAt = S.countdownEnd; S.playing = true;
       break;
     case "pause":
       S.anchorPos = roomPos(now); S.anchorAt = now; S.playing = false; S.countdownEnd = 0;
       break;
     case "seek":
+      if (!Number.isFinite(a.pos)) break;
       S.anchorPos = Math.max(0, a.pos); S.anchorAt = now; if (S.playing) S.countdownEnd = now + 1200;
       break;
-    case "queueAdd": S.queue.push(a.video); break;
-    case "queueRemove": S.queue.splice(a.index, 1); break;
+    case "queueAdd": { const v = sanitizeVideo(a.video); if (v && S.queue.length < 100) S.queue.push(v); break; }
+    case "queueRemove":
+      if (Number.isInteger(a.index) && a.index >= 0 && a.index < S.queue.length) S.queue.splice(a.index, 1);
+      break;
     case "queueNext": {
       const next = S.queue.shift(); if (!next) break;
       S.video = next; S.sources = [next]; S.anchorPos = next.start || 0;
       S.countdownEnd = now + 3000; S.anchorAt = S.countdownEnd; S.playing = true;
       break; }
     case "chat":
-      S.chat.push({from: fromHost ? "host" : (fromName || "guest"), text: String(a.text).slice(0,500)});
+      { const text = String(a.text ?? "").trim().slice(0,500); if (!text) break;
+        S.chat.push({from: fromHost ? "host" : (fromName || "guest"), text}); }
       S.chat = S.chat.slice(-100);
       break;
-    case "hostOnly": S.hostOnly = !!a.value; break;
+    case "hostOnly": if (fromHost) S.hostOnly = !!a.value; break; // guests must not lock the room
+    case "title":
+      if (S.video && sameVideo(S.video, a.video)) S.video.title = String(a.title || "").slice(0, 300);
+      break;
   }
   renderAll(); broadcast();
 }
@@ -347,6 +415,8 @@ function applyAction(a, fromHost, fromName) {
 /* ---------- player ---------- */
 function loadYouTubeApi(cb) {
   if (window.YT && YT.Player) return cb();
+  setTimeout(() => { if (!(window.YT && YT.Player))
+    setDiag({error:"YouTube API did not load", player:"try Adblock mirror route"}); }, 8000);
   const prev = window.onYouTubeIframeAPIReady;
   window.onYouTubeIframeAPIReady = () => { prev && prev(); cb(); };
   if (!document.querySelector('script[src*="youtube.com/iframe_api"]')) {
@@ -354,7 +424,14 @@ function loadYouTubeApi(cb) {
     s.src = "https://www.youtube.com/iframe_api"; document.head.appendChild(s);
   }
 }
+function stopAllPlayers(except) {
+  if (except !== "ytBox" && ytPlayer && ytReady) { try { ytPlayer.pauseVideo(); } catch {} }
+  if (except !== "nativeVideo") { const el = $("nativeVideo"); if (!el.paused) el.pause(); }
+  if (except !== "frame") { const fr = $("frame");
+    if (fr.dataset.src) { fr.dataset.src = ""; fr.src = "about:blank"; } }
+}
 function showOnly(id) {
+  stopAllPlayers(id); // hidden players must not keep playing audio
   ["ytBox","nativeVideo","frame","stageEmpty"].forEach(x =>
     $(x).classList.toggle("hidden", x !== id));
 }
@@ -366,12 +443,12 @@ function applyPlayer(force) {
   if (!force && key === appliedKey) return;
   appliedKey = key;
   $("nowTitle").textContent = (v.title || HOST_NAME[v.hosting] || v.hosting) +
-    (S.sources.length > 1 ? ` · source ${S.sources.indexOf(v)+1}/${S.sources.length}` : "");
+    (S.sources.length > 1 ? ` · source ${S.sources.findIndex(x => sameVideo(x, v))+1}/${S.sources.length}` : "");
   $("frameNote").textContent = hostingNote(v);
   const orig = $("openOriginal");
   orig.href = v.url || "#"; orig.classList.toggle("hidden", !v.url);
   $("nextSourceBtn").classList.toggle("hidden", S.sources.length < 2);
-  $("findSources").classList.toggle("hidden", !v.title);
+  $("findSources").classList.toggle("hidden", !v.title || / video$/.test(v.title));
   renderSources();
 
   if (v.hosting === "youtube" && !route.adblock && !route.vpn) {
@@ -383,35 +460,49 @@ function applyPlayer(force) {
           videoId: v.id,
           playerVars: {playsinline:1, rel:0, origin:location.origin, start:Math.floor(pos)},
           events: {
-            onReady: e => { ytReady = true; setDiag({frame:"loaded"});
-              if (S.playing && Date.now() >= S.countdownEnd) e.target.playVideo(); },
-            onStateChange: e => setDiag({player:["ended","playing","paused","buffering","cued"][e.data] || e.data}),
+            onReady: e => { ytReady = true; ytLoadedId = v.id; setDiag({frame:"loaded"});
+              if (S && S.playing && Date.now() >= S.countdownEnd) e.target.playVideo();
+              else e.target.pauseVideo(); },
+            onStateChange: e => {
+              setDiag({player:{ "-1":"unstarted",0:"ended",1:"playing",2:"paused",3:"buffering",5:"cued"}[e.data] || e.data});
+              if (e.data === 0 && me.host && S && S.queue.length) applyAction({type:"queueNext"}, true);
+            },
             onError: e => setDiag({error:"YouTube error " + e.data,
               player:"error — try Adblock mirror route or another source"})
           }
         });
-      } else if (ytReady) {
+      } else if (ytReady && ytLoadedId !== v.id) {
+        ytLoadedId = v.id;
         ytPlayer.loadVideoById({videoId:v.id, startSeconds:pos});
-        if (!S.playing) setTimeout(() => ytPlayer.pauseVideo(), 600);
+        if (!S.playing || Date.now() < S.countdownEnd)
+          setTimeout(() => { try { ytPlayer.pauseVideo(); } catch {} }, 600);
       }
+      // same video: play/pause/seek are handled by the sync tick, no reload
     });
     return;
   }
-  if (v.hosting === "file" && (v.kind === "file" || v.kind === "hls")) {
+  const nativeSrc = v.hosting === "wikimedia" && /\.(webm|mp4|ogv|mov)$/i.test(v.id)
+    ? embedUrl(v) : null;
+  if ((v.hosting === "file" && (v.kind === "file" || v.kind === "hls")) || nativeSrc) {
     showOnly("nativeVideo");
-    const el = $("nativeVideo");
+    const el = $("nativeVideo"), src = nativeSrc || v.id;
     setDiag({route: v.kind === "hls" ? "native HLS" : "native file", frame:"loading", error:"none"});
-    if (el.dataset.src !== v.id) { el.dataset.src = v.id; el.src = v.id; }
-    el.onloadedmetadata = () => { setDiag({frame:"loaded"});
+    if (el.dataset.src !== src) { el.dataset.src = src; el.src = src; }
+    const seekPlay = () => { setDiag({frame:"loaded"});
       if (Math.abs(el.currentTime - pos) > 2) el.currentTime = pos;
-      if (S.playing && Date.now() >= S.countdownEnd) el.play().catch(()=>setDiag({player:"press play"})); };
+      if (S.playing && Date.now() >= S.countdownEnd) el.play().catch(()=>setDiag({player:"press play"}));
+      else el.pause(); };
+    el.onloadedmetadata = seekPlay;
+    if (el.readyState >= 1) seekPlay();
+    el.onended = () => { if (me.host && S && S.queue.length) applyAction({type:"queueNext"}, true); };
     el.onerror = () => setDiag({error:"media error " + (el.error ? el.error.code : "?"),
       player:"error — " + (fileWarning(v) || "stream unreachable")});
     el.onplay = () => setDiag({player:"playing"});
     el.onpause = () => setDiag({player:"paused"});
     return;
   }
-  const src = embedUrl(v, {start:pos, parent:location.hostname, mirror:route.adblock || route.vpn});
+  const src = embedUrl(v, {start:pos, parent:location.hostname, mirror:route.adblock || route.vpn,
+    autoplay: S.playing && Date.now() >= S.countdownEnd});
   if (!src) { showOnly("stageEmpty"); $("stageEmpty").innerHTML =
       "This link cannot be embedded directly.<br><span>Open the original or find another source.</span>";
     setDiag({route:HOST_NAME[v.hosting] || v.hosting, frame:"no embed", error:"none"}); return; }
@@ -426,33 +517,66 @@ function applyPlayer(force) {
 function syncLocalPlayer() {
   if (!S || !S.video) return;
   const now = Date.now(), pos = roomPos(now);
+  const inCountdown = !!(S.countdownEnd && now < S.countdownEnd);
   const cd = $("countdown");
-  if (S.countdownEnd && now < S.countdownEnd) {
+  if (inCountdown) {
     cd.classList.remove("hidden");
     $("countNum").textContent = Math.ceil((S.countdownEnd - now) / 1000);
   } else cd.classList.add("hidden");
+  if (wasCountdown && !inCountdown) { appliedKey = ""; applyPlayer(true); }
+  wasCountdown = inCountdown;
   const pill = $("joinPill");
-  if (S.playing && now >= S.countdownEnd) {
-    pill.textContent = "Room is at " + fmtTime(pos) + " — press play if your player is paused";
+  if (S.playing && !inCountdown && now < pillUntil) {
+    pill.textContent = "Room is at " + fmtTime(pos) + " — press play if paused";
     pill.classList.remove("hidden");
   } else pill.classList.add("hidden");
-  const v = S.video;
-  if (v.hosting === "youtube" && ytPlayer && ytReady && !route.adblock && !route.vpn) {
+  const v = S.video, shouldPlay = S.playing && !inCountdown;
+  const ytActive = v.hosting === "youtube" && ytPlayer && ytReady && !route.adblock && !route.vpn;
+  const nativeActive = v.hosting === "file" || v.hosting === "wikimedia";
+
+  // Host is authority: host seeking/pausing in the player itself propagates.
+  if (me.host && !inCountdown && now - lastHostSyncAt > 1000) {
+    lastHostSyncAt = now;
+    let cur = null, state = null;
+    try {
+      if (ytActive) { cur = ytPlayer.getCurrentTime(); state = ytPlayer.getPlayerState(); }
+      else if (nativeActive) { const el = $("nativeVideo");
+        if (el.readyState >= 1) { cur = el.currentTime; state = el.paused ? 2 : 1; } }
+    } catch {}
+    if (cur !== null && state !== null && state !== 3) {
+      if (S.playing && state === 2 && cur > 0) { applyAction({type:"pause"}, true); return; }
+      if (!S.playing && state === 1) {
+        S.playing = true; S.anchorPos = cur; S.anchorAt = now; S.countdownEnd = 0;
+        renderAll(); broadcast(); return;
+      }
+      if (S.playing && Math.abs(cur - pos) > 2.5) {
+        S.anchorPos = cur; S.anchorAt = now; broadcast();
+      }
+    }
+    return; // host player is never yanked by drift correction
+  }
+  if (me.host) return;
+
+  if (ytActive) {
     try {
       const cur = ytPlayer.getCurrentTime();
-      if (S.playing && now >= S.countdownEnd) {
-        if (Math.abs(cur - pos) > 2.5) ytPlayer.seekTo(pos, true);
-        if (ytPlayer.getPlayerState() !== 1) ytPlayer.playVideo();
-      } else if (!S.playing && ytPlayer.getPlayerState() === 1) ytPlayer.pauseVideo();
+      if (shouldPlay) {
+        if (Math.abs(cur - pos) > 2.5 && now - lastSeekAt > 3000) {
+          lastSeekAt = now; ytPlayer.seekTo(pos, true);
+        }
+        if (ytPlayer.getPlayerState() !== 1 && ytPlayer.getPlayerState() !== 3) ytPlayer.playVideo();
+      } else if (ytPlayer.getPlayerState() === 1) ytPlayer.pauseVideo();
     } catch {}
   }
-  if (v.hosting === "file") {
+  if (nativeActive) {
     const el = $("nativeVideo");
     if (el.readyState >= 1) {
-      if (S.playing && now >= S.countdownEnd) {
-        if (Math.abs(el.currentTime - pos) > 2.5) el.currentTime = pos;
+      if (shouldPlay) {
+        if (Math.abs(el.currentTime - pos) > 2.5 && now - lastSeekAt > 3000) {
+          lastSeekAt = now; el.currentTime = pos;
+        }
         if (el.paused) el.play().catch(()=>{});
-      } else if (!S.playing && !el.paused) el.pause();
+      } else if (!el.paused) el.pause();
     }
   }
 }
@@ -471,8 +595,9 @@ function renderSources() {
   if (!S || S.sources.length < 2) return;
   S.sources.forEach((s, i) => {
     const b = document.createElement("button");
-    b.className = "chip" + (s === S.video ? " active" : "");
+    b.className = "chip" + (sameVideo(s, S.video) ? " active" : "");
     b.textContent = "Switch to " + (HOST_NAME[s.hosting] || s.hosting);
+    b.setAttribute("aria-pressed", sameVideo(s, S.video));
     b.onclick = () => sendAction({type:"switchSource", video:s});
     row.appendChild(b);
   });
@@ -485,9 +610,11 @@ function renderQueue() {
     const d = document.createElement("div"); d.className = "qitem";
     d.innerHTML = `<span>${esc(v.title || HOST_NAME[v.hosting])} <small>(${esc(HOST_NAME[v.hosting]||v.hosting)})</small></span>`;
     const play = document.createElement("button"); play.textContent = "Play";
+    play.setAttribute("aria-label", "Play queued: " + (v.title || HOST_NAME[v.hosting]));
     play.onclick = () => { sendAction({type:"queueRemove", index:i});
       sendAction({type:"stage", video:v}); sendAction({type:"start"}); };
     const del = document.createElement("button"); del.textContent = "✕";
+    del.setAttribute("aria-label", "Remove from queue: " + (v.title || HOST_NAME[v.hosting]));
     del.onclick = () => sendAction({type:"queueRemove", index:i});
     d.append(play, del); q.appendChild(d);
   });
@@ -502,6 +629,7 @@ function renderAll() {
   $("roomCode").textContent = S.code;
   $("hostOnly").checked = !!S.hostOnly;
   $("hostOnly").disabled = !me.host;
+  ["startBtn","pauseBtn","syncBtn"].forEach(id => $(id).disabled = !S.video);
   renderPeople(); renderQueue(); renderChat(); applyPlayer(false);
 }
 
@@ -530,7 +658,7 @@ const SEARCHERS = {
   async archive(q) {
     const d = await fetchJson("https://archive.org/advancedsearch.php?q=" +
       encodeURIComponent(q + " AND mediatype:movies") +
-      "&fl[]=identifier,title&rows=10&output=json");
+      "&fl[]=identifier,title&rows=10&output=json", 12000); // Archive search is slow (6-13s live)
     return (d.response?.docs || []).map(x => ({hosting:"archive", id:x.identifier,
       url:"https://archive.org/details/" + x.identifier, start:0, title:x.title || x.identifier,
       thumb:"https://archive.org/services/img/" + x.identifier, meta:"Internet Archive"}));
@@ -541,7 +669,7 @@ const SEARCHERS = {
     return (d.query?.search || []).map(x => {
       const name = x.title.replace(/^File:/, "");
       return {hosting:"wikimedia", id:name, url:"https://commons.wikimedia.org/wiki/File:" + encodeURIComponent(name),
-        start:0, title:name, thumb:"", meta:"Wikimedia Commons"}; });
+        start:0, title:name.replace(/_/g, " "), thumb:"", meta:"Wikimedia Commons"}; });
   }
 };
 let searchSeq = 0;
@@ -577,17 +705,21 @@ async function runSearch(query) {
         r.alsoOn.map(a => HOST_NAME[a.hosting]).join(", ") : ""}</span></div>`;
     const acts = document.createElement("div"); acts.className = "acts";
     const play = document.createElement("button"); play.textContent = "Play";
-    play.onclick = () => stageWithSources(r);
+    play.setAttribute("aria-label", "Play: " + r.title);
+    play.onclick = () => stageWithSources(r, true);
     const src = document.createElement("button"); src.textContent = "+Source";
+    src.setAttribute("aria-label", "Add as alternative source: " + r.title);
     src.onclick = () => { sendAction({type:"addSource", video:r});
       (r.alsoOn || []).forEach(a => sendAction({type:"addSource", video:a})); };
     const que = document.createElement("button"); que.textContent = "+Queue";
+    que.setAttribute("aria-label", "Add to queue: " + r.title);
     que.onclick = () => sendAction({type:"queueAdd", video:r});
     acts.append(play, src, que); d.appendChild(acts); box.appendChild(d);
   });
 }
-function stageWithSources(v) {
+function stageWithSources(v, autoplay) {
   sendAction({type:"stage", video:v, sources:[v, ...(v.alsoOn || [])]});
+  if (autoplay) sendAction({type:"start"});
 }
 
 /* ---------- input handling ---------- */
@@ -598,7 +730,7 @@ function handleInput(text) {
   const looksLink = /https?:\/\/|\.[a-z]{2,}\//i.test(text);
   if (v && looksLink) {
     if (!v.title) v.title = HOST_NAME[v.hosting] + " video";
-    stageWithSources(v);
+    stageWithSources(v, true);
     resolveTitle(v);
   } else runSearch(text);
 }
@@ -606,10 +738,10 @@ async function resolveTitle(v) {
   try {
     if (v.hosting === "youtube") {
       const d = await fetchJson(`https://${MIRROR}/api/v1/videos/${v.id}?fields=title`, 5000);
-      if (d.title && S && S.video && S.video.id === v.id) { S.video.title = d.title; renderAll(); broadcast(); }
+      if (d.title) sendAction({type:"title", video:v, title:d.title});
     } else if (v.hosting === "vimeo") {
       const d = await fetchJson("https://vimeo.com/api/oembed.json?url=" + encodeURIComponent(v.url), 5000);
-      if (d.title && S && S.video && S.video.id === v.id) { S.video.title = d.title; renderAll(); broadcast(); }
+      if (d.title) sendAction({type:"title", video:v, title:d.title});
     }
   } catch { /* title stays generic, playback unaffected */ }
 }
@@ -632,7 +764,7 @@ function showRejoin() {
 function init() {
   const hostBox = $("hostings");
   HOSTINGS.forEach(([id, name, warn]) => {
-    const s = document.createElement("span"); s.className = "host";
+    const s = document.createElement("span"); s.className = "host"; s.setAttribute("role","listitem");
     s.innerHTML = `<i class="dot${warn ? " amber" : ""}"></i>${esc(name)}${warn ? " (" + esc(warn) + ")" : ""}`;
     hostBox.appendChild(s);
   });
@@ -653,7 +785,12 @@ function init() {
   $("roomInput").onkeydown = e => e.key === "Enter" && handleInput(e.target.value);
   $("joinBtn").onclick = () => joinRoom($("joinCode").value);
   $("joinCode").onkeydown = e => e.key === "Enter" && joinRoom(e.target.value);
-  $("rejoinBtn").onclick = () => joinRoom(localStorage.getItem("utube-last-room") || "");
+  $("rejoinBtn").onclick = () => {
+    const code = localStorage.getItem("utube-last-room") || "";
+    if (!code) return;
+    if (localStorage.getItem("utube-last-host")) createRoom(code);
+    else joinRoom(code);
+  };
   document.querySelectorAll("[data-test]").forEach(b =>
     b.addEventListener("click", () => {
       const v = TESTS[b.dataset.test];
@@ -668,12 +805,13 @@ function init() {
   $("syncBtn").onclick = () => { appliedKey = ""; applyPlayer(true); syncLocalPlayer(); };
   $("nextSourceBtn").onclick = () => {
     if (!S || S.sources.length < 2) return;
-    const i = S.sources.indexOf(S.video);
+    const i = S.sources.findIndex(x => sameVideo(x, S.video));
     sendAction({type:"switchSource", video:S.sources[(i + 1) % S.sources.length]});
   };
   $("findSources").onclick = () => S && S.video && S.video.title && runSearch(S.video.title);
   $("freeFilms").onclick = () => { $("everywhere").checked = false; sel.value = "archive";
-    sel.disabled = false; runSearch("feature film"); };
+    sel.disabled = false; runSearch("feature film");
+    $("searchMeta").textContent = "Free films (Internet Archive) — re-check Search everywhere for all sources."; };
   $("playNext").onclick = () => sendAction({type:"queueNext"});
   $("hostOnly").onchange = e => sendAction({type:"hostOnly", value:e.target.checked});
   const routeBtn = (id, key) => $(id).onclick = e => {
