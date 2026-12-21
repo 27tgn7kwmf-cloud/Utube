@@ -107,9 +107,12 @@
     </div>
   </section>
 
-  <h2>Hostings</h2>
-  <div id="hostings" role="list" aria-label="Supported hostings"></div>
-  <p class="hint small">Green: embed expected to play in-page. Amber: known limit (labelled). Dots are honest labels, not live pings.</p>
+  <button type="button" id="hostingsToggle" aria-expanded="false" aria-controls="hostingsPanel">HOSTINGS (24) <span id="hostingsArrow">▸</span></button>
+  <div id="hostingsPanel" class="hidden">
+    <div id="hostings" role="list" aria-label="Supported hostings"></div>
+    <p class="hint small">Tap a server: it is checked live and, if a video is staged, the source switches to that server. API servers get a real search check; others get a reachability probe — reachable is not proof the embed plays. Amber: known limit.</p>
+    <div id="hostingMsg" class="msg" role="status" aria-live="polite"></div>
+  </div>
 </main>
 
 <footer>Utube · static site, rooms peer-to-peer · no account, no tracking in this page</footer>

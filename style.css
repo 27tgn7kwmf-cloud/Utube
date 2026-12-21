@@ -89,3 +89,16 @@ h2::before{content:"// ";color:var(--red)}
 #chatLog{border-radius:4px;font-size:14.5px}
 footer{font-family:var(--mono);font-size:11.5px}
 @media(max-width:480px){.codebox{gap:5px}.codebox button{padding:0 10px}#people{margin-left:0}}
+
+/* collapsible hostings + pressable server chips */
+#hostingsToggle{width:100%;justify-content:flex-start;margin:20px 0 8px;font-family:var(--mono);font-size:11px;letter-spacing:.18em;color:var(--mut);background:none;border:0;border-bottom:1px solid var(--line);border-radius:0;padding:0 2px}
+#hostingsToggle::before{content:"// ";color:var(--red)}
+#hostingsArrow{color:var(--red);margin-left:6px}
+#hostingsPanel{padding:2px 0 4px}
+button.host{min-height:44px;cursor:pointer;background:#0d0d0d;text-align:left}
+button.host .hstat{color:var(--mut);font-size:10.5px}
+button.host.current{border-color:var(--red);color:#fff}
+button.host.current .hstat{color:var(--red)}
+.dot.bad{background:#555}
+.dot.checking{background:var(--amber)}
+#hostingMsg a{color:#fff}

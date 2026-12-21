@@ -349,6 +349,7 @@ function leaveRoom() {
   if (S) { localStorage.setItem("utube-last-room", S.code);
            localStorage.setItem("utube-last-host", me.host ? "1" : ""); }
   S = null; appliedKey = ""; pendingStart = null; roomReady = false; ytPrimed = false;
+  updateHostChips();
   $("room").classList.add("hidden"); $("lobby").classList.remove("hidden");
   history.replaceState(null, "", location.pathname);
   showRejoin();
@@ -757,7 +758,7 @@ function renderAll() {
   if (document.activeElement !== $("hostOnly")) $("hostOnly").checked = !!S.hostOnly;
   $("hostOnly").disabled = !me.host;
   ["startBtn","pauseBtn","syncBtn"].forEach(id => $(id).disabled = !S.video);
-  renderPeople(); renderQueue(); renderChat(); applyPlayer(false);
+  renderPeople(); renderQueue(); renderChat(); applyPlayer(false); updateHostChips();
 }
 
 /* ---------- search (CORS-friendly public APIs, honest degradation) ---------- */
@@ -904,14 +905,194 @@ function showRejoin() {
   if (last) $("rejoinBtn").textContent = "Rejoin " + last;
 }
 
+
+/* ---------- hostings panel: collapsible, live check, switch source ---------- */
+const HOST_WARN = Object.fromEntries(HOSTINGS.filter(h => h[2]).map(h => [h[0], h[2]]));
+const hostCheck = {}; // id -> {state:"checking|ok|bad|limit|na", text}
+const HOST_PROBE_DOMAIN = {
+  vimeo:"player.vimeo.com", dailymotion:"www.dailymotion.com", twitch:"player.twitch.tv",
+  tiktok:"www.tiktok.com", rutube:"rutube.ru", vk:"vk.com", ok:"ok.ru", odysee:"odysee.com",
+  rumble:"rumble.com", bitchute:"www.bitchute.com", streamable:"streamable.com",
+  ted:"embed.ted.com", niconico:"embed.nicovideo.jp", bilibili:"player.bilibili.com",
+  youku:"player.youku.com", facebook:"www.facebook.com", instagram:"www.instagram.com",
+  x:"platform.twitter.com", kick:"player.kick.com"
+};
+const HOST_SEARCH_URL = {
+  youtube:q=>`https://www.youtube.com/results?search_query=${q}`,
+  vimeo:q=>`https://vimeo.com/search?q=${q}`,
+  dailymotion:q=>`https://www.dailymotion.com/search/${q}`,
+  twitch:q=>`https://www.twitch.tv/search?term=${q}`,
+  tiktok:q=>`https://www.tiktok.com/search?q=${q}`,
+  rutube:q=>`https://rutube.ru/search/?query=${q}`,
+  vk:q=>`https://vk.com/video?section=search&q=${q}`,
+  ok:q=>`https://ok.ru/search?st.query=${q}`,
+  peertube:q=>`https://peertube.tv/search?search=${q}`,
+  odysee:q=>`https://odysee.com/$/search?q=${q}`,
+  rumble:q=>`https://rumble.com/search/all?q=${q}`,
+  bitchute:q=>`https://www.bitchute.com/search/?query=${q}`,
+  archive:q=>`https://archive.org/search?query=${q}`,
+  ted:q=>`https://www.ted.com/search?q=${q}`,
+  niconico:q=>`https://www.nicovideo.jp/search/${q}`,
+  bilibili:q=>`https://search.bilibili.com/all?keyword=${q}`,
+  youku:q=>`https://so.youku.com/search_video/q_${q}`,
+  facebook:q=>`https://www.facebook.com/search/videos?q=${q}`,
+  x:q=>`https://x.com/search?q=${q}`,
+  kick:q=>`https://kick.com/search?query=${q}`,
+  wikimedia:q=>`https://commons.wikimedia.org/w/index.php?search=${q}`
+};
+function hostingMsg(html) { $("hostingMsg").innerHTML = html || ""; }
+function updateHostChips() {
+  document.querySelectorAll("#hostings .host").forEach(b => {
+    const id = b.dataset.hosting, cur = !!(S && S.video && S.video.hosting === id);
+    b.classList.toggle("current", cur);
+    b.setAttribute("aria-pressed", cur);
+    const st = hostCheck[id], dot = b.querySelector(".dot"), stat = b.querySelector(".hstat");
+    dot.className = "dot" + (st && st.state === "bad" ? " bad"
+      : st && st.state === "checking" ? " checking"
+      : HOST_WARN[id] ? " amber" : "");
+    stat.textContent = st ? st.text : (HOST_WARN[id] || "");
+    b.setAttribute("aria-label", HOST_NAME[id] + (cur ? ", current source" : "") +
+      ". Press to check it works" + (S && S.video ? " and switch source to it" : ""));
+  });
+}
+async function checkHosting(id) {
+  if (id === "file") {
+    hostCheck[id] = {state:"na", text:"paste a direct link"};
+    updateHostChips(); return hostCheck[id];
+  }
+  hostCheck[id] = {state:"checking", text:"checking…"}; updateHostChips();
+  const t0 = performance.now();
+  const api = {
+    youtube: () => fetchJson(`https://${MIRROR}/api/v1/search?q=utube&type=video`, 7000),
+    peertube: () => fetchJson("https://peertube.tv/api/v1/search/videos?search=utube&count=1", 7000),
+    archive: () => fetchJson("https://archive.org/advancedsearch.php?q=utube&fl[]=identifier&rows=1&output=json", 12000),
+    wikimedia: () => fetchJson("https://commons.wikimedia.org/w/api.php?action=query&list=search&srsearch=utube%20filetype%3Avideo&srnamespace=6&srlimit=1&format=json&origin=*", 7000)
+  }[id];
+  try {
+    if (api) await api();
+    else {
+      const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 5000);
+      try { await fetch(`https://${HOST_PROBE_DOMAIN[id]}/favicon.ico`,
+        {mode:"no-cors", cache:"no-store", signal:ctl.signal}); }
+      finally { clearTimeout(t); }
+    }
+    const ms = Math.round(performance.now() - t0);
+    hostCheck[id] = HOST_WARN[id]
+      ? {state:"limit", text:`reachable ${ms}ms · ${HOST_WARN[id]}`}
+      : {state:"ok", text:(api ? "works " : "reachable ") + ms + "ms"};
+  } catch {
+    hostCheck[id] = {state:"bad", text:"unreachable"};
+  }
+  updateHostChips(); return hostCheck[id];
+}
+function titleTokens(t) {
+  return new Set(String(t || "").toLowerCase().replace(/[^a-z0-9 ]+/g, " ").split(/\s+/)
+    .filter(w => w.length > 2));
+}
+async function pressHosting(id) {
+  const name = HOST_NAME[id];
+  const checkP = checkHosting(id); // live check runs while we switch
+  const searchLink = title => HOST_SEARCH_URL[id]
+    ? ` <a href="${esc(HOST_SEARCH_URL[id](encodeURIComponent(title)))}" target="_blank" rel="noopener">Search ${esc(name)} ↗</a>` : "";
+  if (!S || !S.video) {
+    // no staged video: aim the search/input at this hosting
+    if (SEARCHERS[id]) {
+      $("everywhere").checked = false;
+      const sel = $("oneSite"); sel.value = id; sel.disabled = false;
+      hostingMsg(`${esc(name)} selected for one-site search. Type words and press Go.`);
+    } else if (id === "file") {
+      hostingMsg("Direct file / HLS: paste an .mp4 or .m3u8 link above.");
+    } else {
+      hostingMsg(`${esc(name)} has no in-page search here — paste a ${esc(name)} link above.${searchLink("")}`);
+    }
+    const input = S ? $("roomInput") : $("mainInput");
+    input.focus(); input.scrollIntoView({block:"center", behavior:"smooth"});
+    await checkP; return;
+  }
+  if (S.video.hosting === id) {
+    hostingMsg(`${esc(name)} is already the current source — checking it live…`);
+    const r = await checkP;
+    hostingMsg(`${esc(name)} is the current source · ${esc(r.text)}.`);
+    return;
+  }
+  if (S.hostOnly && !me.host) {
+    hostingMsg(`Host-only room: only the host can switch source to ${esc(name)}. Checking it anyway…`);
+    await checkP; return;
+  }
+  const existing = S.sources.find(s => s.hosting === id);
+  if (existing) {
+    const pos = fmtTime(roomPos(Date.now()));
+    sendAction({type:"switchSource", video:existing});
+    hostingMsg(`Switched source to ${esc(name)} at ${pos}.`);
+    note(`Source: ${name} at ${pos}.`);
+    await checkP; return;
+  }
+  const title = (S.video.title || "").trim();
+  const generic = !title || / video$/.test(title) || /^Test /.test(title);
+  if (SEARCHERS[id] && !generic) {
+    hostingMsg(`Searching ${esc(name)} for “${esc(title)}”…`);
+    try {
+      const results = await SEARCHERS[id](title);
+      const want = titleTokens(title);
+      let best = null, bestScore = 0;
+      results.forEach(r => {
+        const got = titleTokens(r.title);
+        let hit = 0; want.forEach(w => { if (got.has(w)) hit++; });
+        const score = (want.size + got.size) ? 2 * hit / (want.size + got.size) : 0; // Dice overlap
+        if (score > bestScore) { bestScore = score; best = r; }
+      });
+      if (best && bestScore >= 0.35) {
+        const pos = fmtTime(roomPos(Date.now()));
+        sendAction({type:"switchSource", video:best});
+        hostingMsg(`Switched to ${esc(name)} at ${pos}: “${esc(best.title)}” — matched by title, check it is the same video.`);
+        note(`Source: ${name} (title match) at ${pos}.`);
+      } else {
+        hostingMsg(`No confident ${esc(name)} match for “${esc(title)}”.${searchLink(title)} Or paste a ${esc(name)} link above.`);
+      }
+    } catch {
+      hostingMsg(`${esc(name)} search did not answer.${searchLink(title)} Or paste a ${esc(name)} link above.`);
+    }
+    await checkP; return;
+  }
+  // no API search (or no usable title): honest route out + paste
+  if (SEARCHERS[id]) { // aim one-site search at it for a manual pick
+    $("everywhere").checked = false;
+    const sel = $("oneSite"); sel.value = id; sel.disabled = false;
+  }
+  hostingMsg(generic
+    ? `No usable title to search ${esc(name)} by. Paste a ${esc(name)} link above, or search words first.${searchLink(title)}`
+    : `${esc(name)} has no in-page search here, so I cannot switch automatically.${searchLink(title)} Find it there, paste the link above, and it plays at the room second.`);
+  $("roomInput").focus();
+  await checkP;
+}
+function initHostings() {
+  const box = $("hostings");
+  HOSTINGS.forEach(([id, name]) => {
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "host"; b.dataset.hosting = id;
+    b.setAttribute("role", "listitem");
+    b.innerHTML = `<i class="dot"></i>${esc(name)} <span class="hstat"></span>`;
+    b.onclick = () => pressHosting(id);
+    box.appendChild(b);
+  });
+  const toggle = $("hostingsToggle"), panel = $("hostingsPanel");
+  const setOpen = open => {
+    panel.classList.toggle("hidden", !open);
+    toggle.setAttribute("aria-expanded", open);
+    $("hostingsArrow").textContent = open ? "▾" : "▸";
+    toggle.firstChild.textContent = `HOSTINGS (${HOSTINGS.length}) `;
+    try { localStorage.setItem("utube-hostings-open", open ? "1" : ""); } catch {}
+  };
+  toggle.onclick = () => setOpen(panel.classList.contains("hidden"));
+  let open = false;
+  try { open = !!localStorage.getItem("utube-hostings-open"); } catch {}
+  setOpen(open);
+  updateHostChips();
+}
+
 /* ---------- wiring ---------- */
 function init() {
-  const hostBox = $("hostings");
-  HOSTINGS.forEach(([id, name, warn]) => {
-    const s = document.createElement("span"); s.className = "host"; s.setAttribute("role","listitem");
-    s.innerHTML = `<i class="dot${warn ? " amber" : ""}"></i>${esc(name)}${warn ? " (" + esc(warn) + ")" : ""}`;
-    hostBox.appendChild(s);
-  });
+  initHostings();
   const sel = $("oneSite");
   Object.keys(SEARCHERS).forEach(k => {
     const o = document.createElement("option"); o.value = k; o.textContent = HOST_NAME[k]; sel.appendChild(o);
