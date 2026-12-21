@@ -76,9 +76,16 @@ function parseLink(text) {
     if ((m = p.match(/\/video\/([a-f0-9]{16,})/i))) return out("rutube", m[1], {priv: q.get("p") || ""});
     return null;
   }
-  if (host.endsWith("vk.com") || host.endsWith("vkvideo.ru")) {
+  if (/(^|\.)(vk\.com|vk\.ru|vkvideo\.ru)$/.test(host)) {
+    // VK moved video to vkvideo.ru (vk.com redirects); embeds live there now.
+    // Forms: /video-123_456, /clip-123_456, ?z=video-123_456, m.vk.com, vk.ru,
+    // and embed URLs /video_ext.php?oid=-123&id=456&hash=… /clip_ext.php?…
+    const hash = /^[a-z0-9]+$/i.test(q.get("hash") || "") ? q.get("hash") : "";
+    if ((m = p.match(/\/(video|clip)_ext\.php$/)) && /^-?\d+$/.test(q.get("oid") || "") && /^\d+$/.test(q.get("id") || ""))
+      return out("vk", q.get("oid") + "_" + q.get("id"), {kind: m[1], hash});
     const v = q.get("z") || p;
-    if ((m = String(v).match(/video(-?\d+)_(\d+)/))) return out("vk", m[1] + "_" + m[2]);
+    if ((m = String(v).match(/(video|clip)(-?\d+)_(\d+)/)))
+      return out("vk", m[2] + "_" + m[3], {kind: m[1], hash});
     return null;
   }
   if (host.endsWith("ok.ru")) {
@@ -156,8 +163,10 @@ function embedUrl(v, opts) {
       : `https://player.twitch.tv/?channel=${v.id}&parent=${parent}&autoplay=${ap ? "true" : "false"}`;
     case "tiktok": return v.id ? `https://www.tiktok.com/embed/v2/${v.id}` : "";
     case "rutube": return `https://rutube.ru/play/embed/${v.id}${v.priv ? "?p=" + v.priv : ""}`;
-    case "vk": { const [oid, id] = v.id.split("_");
-      return `https://vk.com/video_ext.php?oid=${oid}&id=${id}&autoplay=${ap}&t=${t}`; }
+    case "vk": { const [oid, id] = String(v.id).split("_");
+      const ext = v.kind === "clip" ? "clip_ext.php" : "video_ext.php";
+      const hash = /^[a-z0-9]+$/i.test(v.hash || "") ? `&hash=${v.hash}` : "";
+      return `https://vkvideo.ru/${ext}?oid=${encodeURIComponent(oid || "")}&id=${encodeURIComponent(id || "")}&hd=2&autoplay=${ap}&t=${t}${hash}`; }
     case "ok": return `https://ok.ru/videoembed/${v.id}?autoplay=${ap}`;
     case "peertube": { try { const u = new URL(v.page || v.id);
       const id = u.pathname.split("/").filter(Boolean).pop();
@@ -911,7 +920,7 @@ const HOST_WARN = Object.fromEntries(HOSTINGS.filter(h => h[2]).map(h => [h[0], 
 const hostCheck = {}; // id -> {state:"checking|ok|bad|limit|na", text}
 const HOST_PROBE_DOMAIN = {
   vimeo:"player.vimeo.com", dailymotion:"www.dailymotion.com", twitch:"player.twitch.tv",
-  tiktok:"www.tiktok.com", rutube:"rutube.ru", vk:"vk.com", ok:"ok.ru", odysee:"odysee.com",
+  tiktok:"www.tiktok.com", rutube:"rutube.ru", vk:"vkvideo.ru", ok:"ok.ru", odysee:"odysee.com",
   rumble:"rumble.com", bitchute:"www.bitchute.com", streamable:"streamable.com",
   ted:"embed.ted.com", niconico:"embed.nicovideo.jp", bilibili:"player.bilibili.com",
   youku:"player.youku.com", facebook:"www.facebook.com", instagram:"www.instagram.com",
@@ -924,7 +933,7 @@ const HOST_SEARCH_URL = {
   twitch:q=>`https://www.twitch.tv/search?term=${q}`,
   tiktok:q=>`https://www.tiktok.com/search?q=${q}`,
   rutube:q=>`https://rutube.ru/search/?query=${q}`,
-  vk:q=>`https://vk.com/video?section=search&q=${q}`,
+  vk:q=>`https://vkvideo.ru/search?q=${q}`,
   ok:q=>`https://ok.ru/search?st.query=${q}`,
   peertube:q=>`https://peertube.tv/search?search=${q}`,
   odysee:q=>`https://odysee.com/$/search?q=${q}`,
@@ -936,6 +945,7 @@ const HOST_SEARCH_URL = {
   bilibili:q=>`https://search.bilibili.com/all?keyword=${q}`,
   youku:q=>`https://so.youku.com/search_video/q_${q}`,
   facebook:q=>`https://www.facebook.com/search/videos?q=${q}`,
+  instagram:q=>`https://www.instagram.com/explore/search/keyword/?q=${q}`,
   x:q=>`https://x.com/search?q=${q}`,
   kick:q=>`https://kick.com/search?query=${q}`,
   wikimedia:q=>`https://commons.wikimedia.org/w/index.php?search=${q}`
@@ -1024,7 +1034,7 @@ async function pressHosting(id) {
     } else if (id === "file") {
       hostingMsg("Direct file / HLS: paste an .mp4 or .m3u8 link above.");
     } else {
-      hostingMsg(`${esc(name)} has no in-page search here — paste a ${esc(name)} link above.${searchLink("")}`);
+      hostingMsg(`${esc(name)} has no public search API, so there is no in-page search for it here — paste a ${esc(name)} link above and it plays in the room.${HOST_WARN[id] ? ` Known limit: ${esc(HOST_WARN[id])}.` : ""}${searchLink("")}`);
     }
     const input = S ? $("roomInput") : $("mainInput");
     input.focus(); input.scrollIntoView({block:"center", behavior:"smooth"});
@@ -1082,7 +1092,7 @@ async function pressHosting(id) {
   }
   hostingMsg(generic
     ? `No usable title to search ${esc(name)} by. Paste a ${esc(name)} link above, or search words first.${searchLink(title)}`
-    : `${esc(name)} has no in-page search here, so I cannot switch automatically.${searchLink(title)} Find it there, paste the link above, and it plays at the room second.`);
+    : `${esc(name)} has no public search API, so I cannot find and switch to it automatically.${HOST_WARN[id] ? ` Known limit: ${esc(HOST_WARN[id])}.` : ""}${searchLink(title)} Find it there, paste the ${esc(name)} link above, and it switches at the room second.`);
   $("roomInput").focus();
   await checkP;
 }
