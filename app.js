@@ -1032,9 +1032,49 @@ function searchableTitle(v) {
   }
   return "";
 }
-function titleTokens(t) {
-  return new Set(String(t || "").toLowerCase().replace(/[^a-z0-9 ]+/g, " ").split(/\s+/)
-    .filter(w => w.length > 2));
+const TITLE_DROP = new Set(("the a an and or of to in on at for with by from " +
+  "official unofficial hd sd uhd fhd 4k 8k 1080p 720p 480p 360p 2160p 1440p fps " +
+  "short film movie video full watch online free download stream streaming " +
+  "foundation channel studios studio presents records media entertainment " +
+  "remastered restored edition version quality high definition").split(" "));
+const TITLE_DISTINGUISHING = new Set(("trailer teaser reaction review remix cover parody " +
+  "explained breakdown compilation clip clips highlights gameplay walkthrough lyrics " +
+  "karaoke instrumental nightcore edit fanmade behind scenes making interview").split(" "));
+const TITLE_NUMWORDS = {one:"1",two:"2",three:"3",four:"4",five:"5",six:"6",seven:"7",eight:"8",nine:"9",ten:"10"};
+function coreTitleTokens(t) {
+  // "Big Buck Bunny 60fps 4K - Official Blender Foundation Short Film" -> big/buck/bunny
+  const segments = String(t || "").split(/\s+[-\u2013\u2014|]\s+/);
+  const kept = segments.filter((seg, i) => {
+    if (i === 0) return true;
+    const words = seg.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+    // drop trailing channel/marketing segments, unless they carry a distinguishing word (trailer…)
+    return !words.some(w => ["official","foundation","channel","studios","studio","presents","records","entertainment"].includes(w))
+      || words.some(w => TITLE_DISTINGUISHING.has(w));
+  });
+  const tokens = kept.join(" ").toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "")
+    .split(/[^\p{L}\p{N}]+/u).filter(Boolean)
+    .map(w => TITLE_NUMWORDS[w] || w)
+    .filter(w => (w.length >= 2 || /^\d$/.test(w)) && !TITLE_DROP.has(w)
+      && !/^\d{3,4}p$/.test(w) && !/^\d+k$/.test(w) && !/^\d+fps$/.test(w)
+      && !/^(19|20)\d{2}$/.test(w));
+  return new Set(tokens);
+}
+function coreTitle(t) { return [...coreTitleTokens(t)].join(" "); }
+function titleMatchScore(wantTitle, gotTitle) {
+  const want = coreTitleTokens(wantTitle), got = coreTitleTokens(gotTitle);
+  if (!want.size || !got.size) return 0;
+  let hit = 0; want.forEach(w => { if (got.has(w)) hit++; });
+  if (!hit) return 0;
+  const dice = 2 * hit / (want.size + got.size);
+  const containment = hit / Math.min(want.size, got.size);
+  let score = 0.55 * dice + 0.45 * containment;
+  const wantMark = new Set([...want].filter(w => TITLE_DISTINGUISHING.has(w) || /^\d+$/.test(w)));
+  const gotMark = new Set([...got].filter(w => TITLE_DISTINGUISHING.has(w) || /^\d+$/.test(w)));
+  if ([...wantMark].some(w => !gotMark.has(w)) || [...gotMark].some(w => !wantMark.has(w)))
+    score = Math.min(score, 0.34); // trailer vs film, sequel number, reaction…: not the same video
+  if (hit / want.size < 0.5) score = Math.min(score, 0.34); // most of the core title missing
+  if (hit < 2 && !(want.size === 1 && got.size === 1)) score = Math.min(score, 0.34);
+  return score;
 }
 async function pressHosting(id) {
   const name = HOST_NAME[id];
@@ -1077,21 +1117,22 @@ async function pressHosting(id) {
   const title = searchableTitle(S.video);
   const generic = !title;
   if (SEARCHERS[id] && !generic) {
-    hostingMsg(`Searching ${esc(name)} for “${esc(title)}”…`);
+    const query = coreTitle(title) || title;
+    hostingMsg(`Searching ${esc(name)} for “${esc(query)}”…`);
     try {
-      const results = await SEARCHERS[id](title, () => {
-        hostCheck[id] = {state:"checking", text:"slow, retrying…"}; updateHostChips();
-        hostingMsg(`${esc(name)} is slow — retrying once with a longer wait…`);
-      });
-      const want = titleTokens(title);
       let best = null, bestScore = 0;
-      results.forEach(r => {
-        const got = titleTokens(r.title);
-        let hit = 0; want.forEach(w => { if (got.has(w)) hit++; });
-        const score = (want.size + got.size) ? 2 * hit / (want.size + got.size) : 0; // Dice overlap
-        if (score > bestScore) { bestScore = score; best = r; }
-      });
-      if (best && bestScore >= 0.35) {
+      for (const q of [...new Set([query, title])]) {
+        const results = await SEARCHERS[id](q, () => {
+          hostCheck[id] = {state:"checking", text:"slow, retrying…"}; updateHostChips();
+          hostingMsg(`${esc(name)} is slow — retrying once with a longer wait…`);
+        });
+        results.forEach(r => {
+          const score = titleMatchScore(title, r.title);
+          if (score > bestScore) { bestScore = score; best = r; }
+        });
+        if (bestScore >= 0.5) break; // core-title search usually lands it; full title is the fallback
+      }
+      if (best && bestScore >= 0.5) {
         const pos = fmtTime(roomPos(Date.now()));
         sendAction({type:"switchSource", video:best});
         hostingMsg(`Switched to ${esc(name)} at ${pos}: “${esc(best.title)}” — matched by title, check it is the same video.`);
@@ -1204,7 +1245,7 @@ function init() {
     const i = S.sources.findIndex(x => sameVideo(x, S.video));
     sendAction({type:"switchSource", video:S.sources[(i + 1) % S.sources.length]});
   };
-  $("findSources").onclick = () => { const t = S && searchableTitle(S.video); if (t) runSearch(t); };
+  $("findSources").onclick = () => { const t = S && searchableTitle(S.video); if (t) runSearch(coreTitle(t) || t); };
   $("freeFilms").onclick = () => { $("everywhere").checked = false; sel.value = "archive";
     sel.disabled = false; runSearch("feature film");
     $("searchMeta").textContent = "Free films (Internet Archive) — re-check Search everywhere for all sources."; };
