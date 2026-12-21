@@ -204,12 +204,12 @@ if (typeof document !== "undefined") {
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const TESTS = {
-  yt:    {hosting:"youtube", id:"aqz-KE-bpKQ", url:"https://www.youtube.com/watch?v=aqz-KE-bpKQ", start:0, title:"Test video — Big Buck Bunny (YouTube)"},
+  yt:    {hosting:"youtube", id:"aqz-KE-bpKQ", url:"https://www.youtube.com/watch?v=aqz-KE-bpKQ", start:0, title:"Big Buck Bunny 60fps 4K - Official Blender Foundation Short Film"},
   file:  {hosting:"file", kind:"file", id:"https://archive.org/download/BigBuckBunny_124/Content/big_buck_bunny_720p_surround.mp4",
-          url:"https://archive.org/download/BigBuckBunny_124/Content/big_buck_bunny_720p_surround.mp4", start:0, title:"Test file — native mp4"},
+          url:"https://archive.org/download/BigBuckBunny_124/Content/big_buck_bunny_720p_surround.mp4", start:0, title:"Big Buck Bunny"},
   hls:   {hosting:"file", kind:"hls", id:"https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8",
-          url:"https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8", start:0, title:"Test HLS — Mux stream"},
-  vimeo: {hosting:"vimeo", id:"76979871", url:"https://vimeo.com/76979871", start:0, title:"Test embed — Vimeo"}
+          url:"https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8", start:0, title:"Big Buck Bunny"},
+  vimeo: {hosting:"vimeo", id:"76979871", url:"https://vimeo.com/76979871", start:0, title:"The New Vimeo Player (You Know, For Videos)"}
 };
 
 /* Room state. Host owns it; guests receive snapshots. */
@@ -518,7 +518,7 @@ function applyPlayer(force) {
   const orig = $("openOriginal");
   orig.href = v.url || "#"; orig.classList.toggle("hidden", !v.url);
   $("nextSourceBtn").classList.toggle("hidden", S.sources.length < 2);
-  $("findSources").classList.toggle("hidden", !v.title || / video$/.test(v.title));
+  $("findSources").classList.toggle("hidden", !searchableTitle(v));
   renderSources();
   enforcePlayState(); // Pause/Start transitions must reach the actual player
 
@@ -985,6 +985,27 @@ async function checkHosting(id) {
   }
   updateHostChips(); return hostCheck[id];
 }
+function searchableTitle(v) {
+  if (!v) return "";
+  const t = String(v.title || "").trim();
+  if (t && !/ video$/i.test(t) && !/^Test\b/i.test(t)) return t;
+  // derive from filename / URL slug: big_buck_bunny_720p_surround.mp4 -> "Big Buck Bunny"
+  const raw = String(v.url || v.id || "");
+  let path = raw;
+  try { path = decodeURIComponent(new URL(raw).pathname); } catch {}
+  const junk = new Set(["mp4","webm","mkv","mov","m3u8","mpd","surround","stereo","mono","hd","sd","uhd","fhd","full","video","movie","film","download","content","watch","embed","player","index","master","playlist","stream","hls","dash","test","sample","demo"]);
+  const segments = path.split("/").filter(Boolean).reverse();
+  for (const seg of segments) {
+    const words = seg.replace(/\.[a-z0-9]{2,5}$/i, "")
+      .replace(/([a-z])([A-Z])/g, "$1 $2").replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
+      .split(/[^A-Za-z]+/).filter(Boolean)
+      .filter(w => !junk.has(w.toLowerCase()) && !/^\d+p$/i.test(w) && !/^\d+k$/i.test(w));
+    const meaningful = words.filter(w => w.length >= 3);
+    if (meaningful.length >= 2 || (meaningful.length === 1 && meaningful[0].length >= 5))
+      return meaningful.map(w => w[0].toUpperCase() + w.slice(1)).join(" ");
+  }
+  return "";
+}
 function titleTokens(t) {
   return new Set(String(t || "").toLowerCase().replace(/[^a-z0-9 ]+/g, " ").split(/\s+/)
     .filter(w => w.length > 2));
@@ -1027,8 +1048,8 @@ async function pressHosting(id) {
     note(`Source: ${name} at ${pos}.`);
     await checkP; return;
   }
-  const title = (S.video.title || "").trim();
-  const generic = !title || / video$/.test(title) || /^Test /.test(title);
+  const title = searchableTitle(S.video);
+  const generic = !title;
   if (SEARCHERS[id] && !generic) {
     hostingMsg(`Searching ${esc(name)} for “${esc(title)}”…`);
     try {
@@ -1154,7 +1175,7 @@ function init() {
     const i = S.sources.findIndex(x => sameVideo(x, S.video));
     sendAction({type:"switchSource", video:S.sources[(i + 1) % S.sources.length]});
   };
-  $("findSources").onclick = () => S && S.video && S.video.title && runSearch(S.video.title);
+  $("findSources").onclick = () => { const t = S && searchableTitle(S.video); if (t) runSearch(t); };
   $("freeFilms").onclick = () => { $("everywhere").checked = false; sel.value = "archive";
     sel.disabled = false; runSearch("feature film");
     $("searchMeta").textContent = "Free films (Internet Archive) — re-check Search everywhere for all sources."; };
