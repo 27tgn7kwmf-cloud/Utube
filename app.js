@@ -225,6 +225,7 @@ let pendingStart = null;   // staged+started before PeerJS open; reapplied if ro
 let roomReady = false;
 let ytPendingPrime = null; // {id,pos} prime queued until YT API/player ready
 let ytPrimed = false, ytForcePlayUntil = 0;
+let lastPauseAt = 0, prevPlaying = null; // manual-pause grace: host tick must not resurrect playback
 const sameVideo = (a, b) => !!a && !!b && a.hosting === b.hosting && String(a.id) === String(b.id);
 function cleanVideo(v) { // strip search-only fields before state broadcast
   if (!v) return v;
@@ -393,6 +394,7 @@ function applyAction(a, fromHost, fromName) {
       break;
     case "pause":
       S.anchorPos = roomPos(now); S.anchorAt = now; S.playing = false; S.countdownEnd = 0;
+      lastPauseAt = now; ytForcePlayUntil = 0; ytPrimed = false; ytPendingPrime = null;
       break;
     case "seek":
       if (!Number.isFinite(a.pos)) break;
@@ -414,7 +416,10 @@ function applyAction(a, fromHost, fromName) {
       break;
     case "hostOnly": if (fromHost) S.hostOnly = !!a.value; break; // guests must not lock the room
     case "title":
-      if (S.video && sameVideo(S.video, a.video)) S.video.title = String(a.title || "").slice(0, 300);
+      if (S.video && sameVideo(S.video, a.video)) {
+        S.video.title = String(a.title || "").slice(0, 300);
+        S.sources.forEach(s => { if (sameVideo(s, a.video)) s.title = S.video.title; });
+      }
       break;
   }
   renderAll(); broadcast();
@@ -462,6 +467,37 @@ function primeYouTube(v) {
   ytPendingPrime = {id:v.id, pos};
   loadYouTubeApi(() => {}); // applyPlayer creates the player; onReady runs the prime
 }
+/* Explicitly drive the local player to the room's playing state.
+   Same-video applyPlayer() otherwise no-ops, so Pause never reached the
+   player and the host tick then flipped the room back to playing. */
+function enforcePlayState() {
+  if (!S || !S.video) return;
+  const now = Date.now(), pos = roomPos(now);
+  const inCountdown = !!(S.countdownEnd && now < S.countdownEnd);
+  const v = S.video;
+  if (!S.playing) { // manual pause: cancel every autoplay aid immediately
+    ytForcePlayUntil = 0; ytPrimed = false; ytPendingPrime = null;
+  }
+  if (v.hosting === "youtube" && !route.adblock && !route.vpn) {
+    if (!(ytPlayer && ytReady) || ytLoadedId !== v.id) return;
+    try {
+      if (!S.playing) ytPlayer.pauseVideo();
+      else if (inCountdown) {
+        if (!ytPrimed) { ytPlayer.pauseVideo(); ytPlayer.seekTo(pos, true); } // hold anchor
+        // primed: keep muted playback running inside the gesture's blessing
+      } else { ytPlayer.seekTo(pos, true); ytPlayer.playVideo(); }
+    } catch {}
+    return;
+  }
+  if (v.hosting === "file" || v.hosting === "wikimedia") {
+    const el = $("nativeVideo");
+    if (!S.playing || inCountdown) { if (!el.paused) el.pause();
+      if (el.readyState >= 1 && Math.abs(el.currentTime - pos) > 2) el.currentTime = pos; }
+    else if (el.paused && el.readyState >= 1) el.play().catch(()=>{});
+    return;
+  }
+  // embed-only hostings: applyPlayer reloads the frame with autoplay per state
+}
 function applyPlayer(force) {
   if (!S || !S.video) { showOnly("stageEmpty"); setDiag({route:"—",player:"—",frame:"—",error:"none"});
     $("nowTitle").textContent = ""; $("frameNote").textContent = ""; $("sourcesRow").innerHTML = "";
@@ -469,7 +505,7 @@ function applyPlayer(force) {
     return; }
   const v = S.video, pos = roomPos(Date.now());
   const key = [v.hosting, v.id, route.adblock, route.vpn, S.playing, Math.floor(S.anchorPos),
-               S.countdownEnd].join("|");
+               S.countdownEnd, v.title || ""].join("|"); // title in key: resolved titles must re-render
   if (!force && key === appliedKey) return;
   appliedKey = key;
   const titleText = (v.title || HOST_NAME[v.hosting] || v.hosting) +
@@ -482,9 +518,11 @@ function applyPlayer(force) {
   $("nextSourceBtn").classList.toggle("hidden", S.sources.length < 2);
   $("findSources").classList.toggle("hidden", !v.title || / video$/.test(v.title));
   renderSources();
+  enforcePlayState(); // Pause/Start transitions must reach the actual player
 
   if (v.hosting === "youtube" && !route.adblock && !route.vpn) {
-    showOnly("ytBox"); setDiag({route:"YouTube IFrame API", frame:"loading", player:"—", error:"none"});
+    showOnly("ytBox"); setDiag({route:"YouTube IFrame API",
+      frame:(ytReady && ytLoadedId === v.id) ? "loaded" : "loading", error:"none"});
     loadYouTubeApi(() => {
       if (!S || !S.video || S.video.hosting !== "youtube") return;
       if (!ytPlayer) {
@@ -504,7 +542,13 @@ function applyPlayer(force) {
               } else if (S && S.playing && Date.now() >= S.countdownEnd) e.target.playVideo();
               else e.target.pauseVideo(); },
             onStateChange: e => {
-              setDiag({player:{ "-1":"unstarted",0:"ended",1:"playing",2:"paused",3:"buffering",5:"cued"}[e.data] || e.data});
+              setDiag({player:{ "-1":"unstarted",0:"ended",1:"playing",2:"paused",3:"buffering",5:"cued"}[e.data] || e.data,
+                ...(e.data === 1 || e.data === 3 || e.data === 5 ? {frame:"loaded"} : {})});
+              // real title straight from the player if ours is still generic
+              try { const t = e.target.getVideoData && e.target.getVideoData().title;
+                if (t && S && S.video && sameVideo(S.video, v) &&
+                    (!S.video.title || / video$/.test(S.video.title)))
+                  sendAction({type:"title", video:v, title:t}); } catch {}
               if (e.data === 0 && me.host && S && S.queue.length) applyAction({type:"queueNext"}, true);
             },
             onError: e => setDiag({error:"YouTube error " + e.data,
@@ -513,9 +557,11 @@ function applyPlayer(force) {
         });
       } else if (ytReady && ytLoadedId !== v.id) {
         ytLoadedId = v.id;
-        ytPlayer.loadVideoById({videoId:v.id, startSeconds:pos});
-        if (!S.playing || Date.now() < S.countdownEnd)
-          setTimeout(() => { try { ytPlayer.pauseVideo(); } catch {} }, 600);
+        if (S.playing && (Date.now() >= S.countdownEnd || ytPrimed)) {
+          if (ytPrimed) { try { ytPlayer.mute(); } catch {} }
+          ytPlayer.loadVideoById({videoId:v.id, startSeconds:pos});
+          ytPendingPrime = null;
+        } else ytPlayer.cueVideoById({videoId:v.id, startSeconds:pos}); // staged/paused: no autoplay
       }
       // same video: play/pause/seek are handled by the sync tick, no reload
     });
@@ -565,7 +611,7 @@ function syncLocalPlayer() {
     if ($("countNum").textContent !== cn) $("countNum").textContent = cn;
   } else cd.classList.add("hidden");
   if (wasCountdown && !inCountdown) { appliedKey = ""; applyPlayer(true);
-    if (S.video && S.video.hosting === "youtube" && ytPlayer && ytReady && !route.adblock && !route.vpn) {
+    if (S.playing && S.video && S.video.hosting === "youtube" && ytPlayer && ytReady && !route.adblock && !route.vpn) {
       ytForcePlayUntil = now + 10000;
       try { ytPlayer.unMute(); ytPlayer.seekTo(pos, true); if (S.playing) ytPlayer.playVideo(); } catch {}
       ytPrimed = false;
@@ -595,6 +641,12 @@ function syncLocalPlayer() {
         try { ytPlayer.unMute(); ytPlayer.playVideo(); } catch {} return;
       }
       if (S.playing && state === 2 && cur > 0) { applyAction({type:"pause"}, true); return; }
+      if (!S.playing && state === 1 && now - lastPauseAt < 3000) {
+        // just paused via the Pause button; player state lags — hold the pause,
+        // do not adopt the still-playing player back into room state
+        try { if (ytActive) ytPlayer.pauseVideo(); else $("nativeVideo").pause(); } catch {}
+        return;
+      }
       if (!S.playing && state === 1) {
         S.playing = true; S.anchorPos = cur; S.anchorAt = now; S.countdownEnd = 0;
         renderAll(); broadcast(); return;
@@ -685,6 +737,10 @@ function renderChat() {
 }
 function renderAll() {
   if (!S) return;
+  if (prevPlaying === true && !S.playing) { // pause transition seen (host or guest)
+    lastPauseAt = Date.now(); ytForcePlayUntil = 0;
+  }
+  prevPlaying = !!S.playing;
   if ($("roomCode").textContent !== S.code) $("roomCode").textContent = S.code;
   if (document.activeElement !== $("hostOnly")) $("hostOnly").checked = !!S.hostOnly;
   $("hostOnly").disabled = !me.host;
@@ -796,16 +852,30 @@ function handleInput(text) {
     resolveTitle(v);
   } else runSearch(text);
 }
-async function resolveTitle(v) {
+async function resolveTitle(v, attempt) {
+  attempt = attempt || 0;
+  const generic = () => !S || !S.video || !sameVideo(S.video, v) ||
+    !S.video.title || / video$/.test(S.video.title);
   try {
-    if (v.hosting === "youtube") {
-      const d = await fetchJson(`https://${MIRROR}/api/v1/videos/${v.id}?fields=title`, 5000);
-      if (d.title) sendAction({type:"title", video:v, title:d.title});
+    if (v.hosting === "youtube" && v.id) {
+      const watch = "https://www.youtube.com/watch?v=" + v.id;
+      const sources = [
+        "https://www.youtube.com/oembed?url=" + encodeURIComponent(watch) + "&format=json",
+        `https://${MIRROR}/api/v1/videos/${v.id}?fields=title`,
+        "https://noembed.com/embed?url=" + encodeURIComponent(watch)
+      ];
+      for (const u of sources) {
+        try { const d = await fetchJson(u, 5000);
+          if (d && d.title) { sendAction({type:"title", video:v, title:d.title}); return; } }
+        catch { /* try next source */ }
+      }
     } else if (v.hosting === "vimeo") {
       const d = await fetchJson("https://vimeo.com/api/oembed.json?url=" + encodeURIComponent(v.url), 5000);
-      if (d.title) sendAction({type:"title", video:v, title:d.title});
+      if (d.title) { sendAction({type:"title", video:v, title:d.title}); return; }
     }
   } catch { /* title stays generic, playback unaffected */ }
+  // guest staging reaches the host async; a title sent too early is dropped — retry
+  if (attempt < 2) setTimeout(() => { if (generic()) resolveTitle(v, attempt + 1); }, 1500);
 }
 async function copyText(t, btn) {
   try { await navigator.clipboard.writeText(t); }
@@ -878,7 +948,13 @@ function init() {
     if (t) setDiag({tap: t.id || t.tagName.toLowerCase()});
   }, {capture:true, passive:true});
   $("startBtn").onclick = () => { if (S && S.video) primeYouTube(S.video); sendAction({type:"start"}); };
-  $("pauseBtn").onclick = () => sendAction({type:"pause"});
+  $("pauseBtn").onclick = () => {
+    // stop the local player in the same tap; room state follows via host
+    lastPauseAt = Date.now(); ytForcePlayUntil = 0; ytPrimed = false; ytPendingPrime = null;
+    try { if (ytPlayer && ytReady) ytPlayer.pauseVideo(); } catch {}
+    const el = $("nativeVideo"); if (!el.paused) el.pause();
+    sendAction({type:"pause"});
+  };
   $("syncBtn").onclick = () => { appliedKey = ""; applyPlayer(true); syncLocalPlayer(); };
   $("nextSourceBtn").onclick = () => {
     if (!S || S.sources.length < 2) return;
