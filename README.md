@@ -33,6 +33,9 @@ Official embeds first: YouTube via the IFrame API (sync, `playsinline`),
 Vimeo/Dailymotion/Twitch/Rutube/VK/OK.ru/PeerTube/Odysee/Rumble/BitChute/
 Streamable/Archive/TED/Niconico/Bilibili/Youku/Facebook/Instagram/X/Kick/
 Wikimedia via their embed players, direct files and HLS in a native player.
+HLS plays natively on iPhone/Safari; browsers without native HLS (desktop
+Chrome/Firefox) get the same player fed by hls.js (pinned 1.7.5, jsDelivr
+with unpkg fallback, loaded only when needed) via MediaSource.
 
 Known limits are labelled in the UI: Dailymotion embeds currently answer 403,
 Facebook usually wants login, `.mkv/.avi/.wmv/.flv` do not play in iPhone

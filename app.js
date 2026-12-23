@@ -402,6 +402,7 @@ let peer = null, conns = [], hostConn = null, peopleCount = 1;
 let route = {adblock:false, vpn:false};
 let diag = {route:"—", player:"—", frame:"—", error:"none"};
 let ytPlayer = null, ytReady = false, appliedKey = "", ytLoadedId = "";
+let hlsPlayer = null, hlsSrc = "", hlsWaiters = []; // hls.js (MSE) instance + its src; "" = none attached
 let lastSeekAt = 0, lastHostSyncAt = 0, wasCountdown = false, pillUntil = 0;
 let sigChat = "", sigQueue = "", sigSources = "", lastGuestPlayAt = 0, lastTapAt = 0;
 let pendingStart = null;   // staged+started before PeerJS open; reapplied if room is recreated
@@ -629,9 +630,36 @@ function loadYouTubeApi(cb) {
     s.src = "https://www.youtube.com/iframe_api"; document.head.appendChild(s);
   }
 }
+function loadHls(cb) { // CDN fallback: jsdelivr -> unpkg, like loadPeer; only fetched when native HLS is missing
+  if (typeof Hls !== "undefined") return cb(true);
+  hlsWaiters.push(cb);
+  if (hlsWaiters.length > 1) return; // a load is already in flight; queue, never insert twice
+  const srcs = ["https://cdn.jsdelivr.net/npm/hls.js@1.7.5/dist/hls.min.js",
+                "https://unpkg.com/hls.js@1.7.5/dist/hls.min.js"];
+  const next = i => {
+    if (typeof Hls !== "undefined" || i >= srcs.length) {
+      const waiters = hlsWaiters; hlsWaiters = [];
+      waiters.forEach(w => w(typeof Hls !== "undefined")); return;
+    }
+    const el = document.createElement("script");
+    el.src = srcs[i]; el.onload = () => next(i + 1); el.onerror = () => next(i + 1);
+    document.head.appendChild(el);
+  };
+  next(0);
+}
+function destroyHls() { // detach MSE so switching source/route never leaks or double-attaches
+  if (hlsPlayer) { try { hlsPlayer.destroy(); } catch {} hlsPlayer = null; }
+  if (hlsSrc) { const el = $("nativeVideo");
+    if (el.dataset.src === hlsSrc) el.dataset.src = ""; // same src must re-attach if we come back
+    hlsSrc = ""; }
+}
+// HLS claimed in dataset but hls.js not attached yet (CDN loading / failed):
+// the element may still hold the previous stream, so sync must not read/play it.
+const hlsPending = (v, el) => !!v && v.kind === "hls" && hlsSrc !== v.id &&
+  el.dataset.src === v.id && !el.canPlayType("application/vnd.apple.mpegurl");
 function stopAllPlayers(except) {
   if (except !== "ytBox" && ytPlayer && ytReady) { try { ytPlayer.pauseVideo(); } catch {} }
-  if (except !== "nativeVideo") { const el = $("nativeVideo"); if (!el.paused) el.pause(); }
+  if (except !== "nativeVideo") { const el = $("nativeVideo"); if (!el.paused) el.pause(); destroyHls(); }
   if (except !== "frame") { const fr = $("frame");
     if (fr.dataset.src) { fr.dataset.src = ""; fr.src = "about:blank"; } }
 }
@@ -683,6 +711,7 @@ function enforcePlayState() {
   }
   if (v.hosting === "file" || v.hosting === "wikimedia") {
     const el = $("nativeVideo");
+    if (hlsPending(v, el)) return; // hls.js still loading; element holds the previous stream
     if (!S.playing || inCountdown) { if (!el.paused) el.pause();
       if (el.readyState >= 1 && Math.abs(el.currentTime - pos) > 2) el.currentTime = pos; }
     else if (el.paused && el.readyState >= 1) el.play().catch(()=>{});
@@ -764,17 +793,49 @@ function applyPlayer(force) {
   if ((v.hosting === "file" && (v.kind === "file" || v.kind === "hls")) || nativeSrc) {
     showOnly("nativeVideo");
     const el = $("nativeVideo"), src = nativeSrc || v.id;
-    setDiag({route: (v.sourceName ? v.sourceName + " · " : "") + (v.kind === "hls" ? "native HLS" : "native file"), frame:"loading", error:"none"});
-    if (el.dataset.src !== src) { el.dataset.src = src; el.src = src; }
+    // iPhone/Safari play HLS natively (canPlayType non-empty): direct src, no hls.js download.
+    // Desktop Chrome/Firefox generally cannot: feed the same <video> via hls.js + MediaSource,
+    // so seek/play/pause/countdown/host/guest sync below keep working on el unchanged.
+    const useHlsJs = v.kind === "hls" && !nativeSrc && !el.canPlayType("application/vnd.apple.mpegurl");
+    setDiag({route: (v.sourceName ? v.sourceName + " · " : "") +
+      (useHlsJs ? "HLS (hls.js)" : v.kind === "hls" ? "native HLS" : "native file"), frame:"loading", error:"none"});
     const seekPlay = () => { setDiag({frame:"loaded"});
       if (Math.abs(el.currentTime - pos) > 2) el.currentTime = pos;
       if (S.playing && Date.now() >= S.countdownEnd) el.play().catch(()=>setDiag({player:"press play"}));
       else el.pause(); };
     el.onloadedmetadata = seekPlay;
-    if (el.readyState >= 1) seekPlay();
+    if (!useHlsJs) {
+      destroyHls(); // leaving an MSE stream for a file / native HLS
+      if (el.dataset.src !== src) { el.dataset.src = src; el.src = src; }
+      if (el.readyState >= 1) seekPlay();
+    } else if (hlsSrc !== src) { // same MSE src already attached: re-render is a no-op
+      destroyHls();
+      if (!el.paused) el.pause(); // previous stream must not keep playing under the loading diag
+      el.dataset.src = src; // claim before the async CDN load so re-renders cannot double-attach
+      loadHls(ok => {
+        if (!S || !S.video || S.video.id !== src || el.dataset.src !== src || hlsPlayer) return; // switched away meanwhile
+        if (!ok || !Hls.isSupported()) { setDiag({error:"browser cannot play HLS here",
+          player:"error — no native HLS and no MediaSource support in this browser"}); return; }
+        const hls = new Hls(); hlsPlayer = hls; hlsSrc = src;
+        let recoveries = 0;
+        hls.on(Hls.Events.MANIFEST_PARSED, () => { recoveries = 0; });
+        hls.on(Hls.Events.ERROR, (evt, data) => {
+          if (hlsPlayer !== hls || !data.fatal) return; // non-fatal: hls.js recovers on its own
+          const kind = data.type === Hls.ErrorTypes.NETWORK_ERROR ? "network"
+                     : data.type === Hls.ErrorTypes.MEDIA_ERROR ? "media" : "";
+          if (kind && recoveries < 3) { recoveries++;
+            setDiag({error:"HLS " + kind + " error — recovering (" + recoveries + "/3)"});
+            if (kind === "network") hls.startLoad(); else hls.recoverMediaError();
+          } else { destroyHls(); setDiag({error:"HLS error " + (data.details || data.type),
+            player:"error — stream unreachable or unsupported here"}); }
+        });
+        hls.loadSource(src); hls.attachMedia(el); // loadedmetadata -> seekPlay above
+      });
+    } else if (el.readyState >= 1) seekPlay();
     el.onended = () => { if (me.host && S && S.queue.length) applyAction({type:"queueNext"}, true); };
-    el.onerror = () => setDiag({error:"media error " + (el.error ? el.error.code : "?"),
-      player:"error — " + (fileWarning(v) || "stream unreachable")});
+    el.onerror = () => { if (!el.dataset.src) return; // stale error from a detached/switched stream
+      setDiag({error:"media error " + (el.error ? el.error.code : "?"),
+      player:"error — " + (fileWarning(v) || "stream unreachable")}); };
     el.onplay = () => setDiag({player:"playing"});
     el.onpause = () => setDiag({player:"paused"});
     return;
@@ -811,7 +872,8 @@ function syncLocalPlayer() {
     }
     if (S.playing && S.video && (S.video.hosting === "file" || S.video.hosting === "wikimedia")) {
       const el = $("nativeVideo");
-      try { if (el.readyState >= 1) el.currentTime = S.anchorPos; el.play().catch(()=>{}); } catch {}
+      if (!hlsPending(S.video, el)) // else loadedmetadata -> seekPlay starts it when hls.js attaches
+        try { if (el.readyState >= 1) el.currentTime = S.anchorPos; el.play().catch(()=>{}); } catch {}
     } }
   wasCountdown = inCountdown;
   const pill = $("joinPill");
@@ -823,7 +885,8 @@ function syncLocalPlayer() {
   const v = S.video, shouldPlay = S.playing && !inCountdown;
   const ytActive = v.hosting === "youtube" && ytPlayer && ytReady && !route.adblock && !route.vpn;
   if (inCountdown && ytActive && ytPrimed) { try { if (!ytPlayer.isMuted()) ytPlayer.mute(); } catch {} }
-  const nativeActive = v.hosting === "file" || v.hosting === "wikimedia";
+  const nativeActive = (v.hosting === "file" || v.hosting === "wikimedia") &&
+    !hlsPending(v, $("nativeVideo")); // MSE attached or native: el.currentTime/paused are the stream's
 
   // Host is authority: host seeking/pausing in the player itself propagates.
   if (me.host && !inCountdown && now - lastHostSyncAt > 1000) {
