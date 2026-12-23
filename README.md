@@ -14,24 +14,39 @@ manual file deploys of the same five files; pushes alone do not redeploy.
 
 - `index.html` — page structure
 - `style.css` — all styling
-- `app.js` — link parser, players, PeerJS rooms, search (no secrets, no keys)
+- `app.js` — link parser, players, PeerJS + MQTT-fallback rooms, search (no secrets, no keys)
 - `vercel.json` — static deploy config for Vercel (headers, clean URLs, no-cache for app files)
 
 ## How rooms work without a server
 
 Rooms run peer-to-peer over WebRTC data channels via the public PeerJS broker.
-The room host is authoritative: play/pause/seek/queue/chat state is broadcast
-from the host's browser. Consequences, honestly:
+When WebRTC cannot connect (NAT/firewall — the guest retries and never joins),
+an MQTT-over-WSS fallback transport on public brokers
+(`broker.emqx.io`, `test.mosquitto.org`, `broker.hivemq.com`, tried in order)
+carries the same state/action messages over plain outbound WebSocket: the host
+publishes retained state on `utube-room-CODE/state`, guests publish actions and
+hello heartbeats on `.../action` and `.../hello` (some public brokers do not
+honour retained messages, so the host also answers every hello with state and
+republishes it as a 5s heartbeat — joining does not depend on retained). The
+host serves both
+transports at once; a guest tries direct first and starts the fallback after
+~7s. Room status says which transport is live. Anyone who knows the room code
+can read/write its topics — the same trust model as the PeerJS room id, and
+there are no credentials. The room host is authoritative either way:
+play/pause/seek/queue/chat state is broadcast from the host's browser.
+Consequences, honestly:
 
 - The host tab must stay open; if the host leaves, the room ends.
 - Room codes live in the URL hash (`#ABC123`) — share the link or the code.
 - The room bar shows the network state: guests can only join once the host
   shows "● room online" (Share/Link warn before that). A dropped host
   connection reconnects/re-registers the same room id automatically.
-- Joining retries up to 5 times over ~30s with a fresh connection each time
-  (broker/WebRTC flakiness, host registration appearing late), shows
-  "Joining room CODE… attempt n/5", and only then gives up with a Retry
-  button. A guest whose host drops re-joins automatically the same way.
+- Joining retries the direct connection up to 5 times over ~30s with a fresh
+  connection each time (broker/WebRTC flakiness, host registration appearing
+  late), shows "Joining room CODE… attempt n/5", and in parallel from ~7s
+  cycles the MQTT fallback brokers until the host's state appears. It gives
+  up with a Retry button only when both transports are exhausted. A guest
+  whose host drops re-joins automatically the same way.
 - No accounts, no database, nothing stored server-side by this app.
 
 ## Playback

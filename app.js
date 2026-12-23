@@ -1,7 +1,8 @@
 "use strict";
 /* Utube — static watch-together aggregator.
-   Frontend: static (private repo, deploy anywhere). Rooms: PeerJS public broker (WebRTC data channels),
-   host is authoritative. No server, no account, no secrets in this file. */
+   Frontend: static (private repo, deploy anywhere). Rooms: PeerJS public broker (WebRTC data channels)
+   with an MQTT-over-WSS fallback transport on public brokers when WebRTC cannot connect (NAT/firewall);
+   host is authoritative either way. No server of ours, no account, no secrets in this file. */
 
 const MIRROR = "yt.chocolatemoo53.com"; // verified ad-free YouTube mirror (2026-12-21)
 
@@ -392,10 +393,43 @@ const joinNextDelay = (attempt, elapsedMs) => attempt >= JOIN_ATTEMPTS ? 0 :
   Math.max(joinRetryDelay(attempt), attempt * JOIN_ATTEMPT_MS - Math.max(0, elapsedMs));
 const JOIN_DEADLINE_MS = JOIN_ATTEMPTS * JOIN_ATTEMPT_MS; // 30000
 
+/* MQTT fallback transport (pure parts): public brokers tried in order. The host
+   publishes retained state; guests publish actions/hello. Topics are per room
+   code — anyone who knows the code can read/write them, same trust model as
+   the PeerJS room id. No credentials exist to leak. */
+const MQTT_BROKERS = [
+  "wss://broker.emqx.io:8084/mqtt",
+  "wss://test.mosquitto.org:8081/mqtt",
+  "wss://broker.hivemq.com:8884/mqtt"
+];
+const mqttTopics = code => {
+  const base = "utube-room-" + String(code || "").trim().toUpperCase();
+  return {state: base + "/state", action: base + "/action", hello: base + "/hello"};
+};
+const makeActionId = (clientId, seq) => String(clientId) + ":" + seq;
+/* Host-side dedupe: the same guest action can arrive twice (QoS 1 redelivery,
+   or both transports racing). check(id) returns true exactly once per id. */
+function createActionDeduper(limit) {
+  const cap = limit || 500, seen = new Set(), order = [];
+  return {check(id) {
+    if (!id) return true; // id-less actions (old clients) always pass
+    if (seen.has(id)) return false;
+    seen.add(id); order.push(id);
+    if (order.length > cap) seen.delete(order.shift());
+    return true;
+  }};
+}
+/* A retained state message can outlive its host. Fresh = host heartbeat
+   (every 5s) is plausibly live; stale state only joins after a second,
+   post-hello state message confirms the host is really there. */
+const mqttStateFresh = (msg, now) =>
+  !!(msg && msg.ts && Math.abs((now || Date.now()) - msg.ts) < 20000);
+
 if (typeof module !== "undefined") module.exports = {parseLink, embedUrl, extractUrl, HOSTINGS, parsePlaylist, extractStreamLinks,
   coreTitle, titleMatchScore, customSourceId, normalizeCustomSource, sanitizeCustomSources,
   bestTitleMatch, customEntryVideo, JOIN_ATTEMPTS, JOIN_ATTEMPT_MS, JOIN_DEADLINE_MS,
-  joinRetryDelay, joinNextDelay};
+  joinRetryDelay, joinNextDelay, MQTT_BROKERS, mqttTopics, makeActionId,
+  createActionDeduper, mqttStateFresh};
 
 /* ---------- app (browser only) ---------- */
 if (typeof document !== "undefined") {
@@ -412,8 +446,15 @@ const TESTS = {
 
 /* Room state. Host owns it; guests receive snapshots. */
 let S = null;            // {code, video, sources[], queue[], chat[], playing, anchorPos, anchorAt, countdownEnd, hostOnly}
-let me = {host:false, name:"guest-" + Math.random().toString(36).slice(2,6)};
+let me = {host:false, name:"guest-" + Math.random().toString(36).slice(2,6),
+          id: Math.random().toString(36).slice(2,10)};
 let peer = null, conns = [], hostConn = null, peopleCount = 1;
+let transport = null;      // guest: "peer" | "mqtt" once joined; host: null (serves both)
+let mqttCtl = null, mqttCode = ""; // active MQTT controller + its room code
+let mqttGuests = new Map();        // host: clientId -> {name, at} from hello heartbeats
+let hostNet = {peer:"connecting", mqtt:"connecting"}; // host transports, for honest status
+let actionSeq = 0;
+const seenActions = createActionDeduper(500);
 let route = {adblock:false, vpn:false};
 let diag = {route:"—", player:"—", frame:"—", error:"none"};
 let ytPlayer = null, ytReady = false, appliedKey = "", ytLoadedId = "";
@@ -473,12 +514,31 @@ function broadcast() {
   if (!me.host) return;
   const msg = {type:"state", state:S, people:peopleCount};
   conns.forEach(c => { try { c.send(msg); } catch {} });
+  mqttPublishState(); // retained, throttled; no-op when MQTT is down
+}
+function recountPeople() { // host: self + direct guests + MQTT guests (approx.)
+  peopleCount = 1 + conns.filter(c => c.open).length + mqttGuests.size;
+  renderPeople();
+}
+function receiveGuestAction(action, from, id) { // host entry point, both transports
+  if (!action || !seenActions.check(id)) return; // duplicate delivery: apply once
+  applyAction(action, false, from);
 }
 function sendAction(action) {
-  if (me.host) applyAction(action, true);
-  else if (S && S.hostOnly && action.type !== "chat" && action.type !== "title")
-    note("Host only room — only the host can control playback.");
-  else if (hostConn) hostConn.send({type:"action", action, from:me.name});
+  if (me.host) { applyAction(action, true); return; }
+  if (S && S.hostOnly && action.type !== "chat" && action.type !== "title") {
+    note("Host only room — only the host can control playback."); return;
+  }
+  const id = makeActionId(me.id, ++actionSeq);
+  if (transport === "mqtt" && mqttCtl && mqttCtl.connected()) {
+    mqttCtl.publish(mqttTopics(mqttCode).action,
+      JSON.stringify({id, action, from:me.name}), {qos:1});
+  } else if (hostConn && hostConn.open) {
+    hostConn.send({type:"action", id, action, from:me.name});
+  } else if (mqttCtl && mqttCtl.connected()) {
+    mqttCtl.publish(mqttTopics(mqttCode).action,
+      JSON.stringify({id, action, from:me.name}), {qos:1});
+  } else note("Not connected to the host yet — action not sent.");
 }
 function setNetStatus(kind, text) { // kind: connecting | ready | error | "" (hidden text)
   roomReady = kind === "ready";
@@ -501,19 +561,202 @@ function loadPeer(cb) { // CDN fallback: unpkg -> jsdelivr
   };
   next(0);
 }
+/* ---------- MQTT fallback transport ----------
+   WebRTC data channels fail outright behind some NATs/firewalls: the guest
+   retries forever and never joins. MQTT over secure WebSocket is plain
+   outbound WSS, so it connects where WebRTC cannot. Host serves both
+   transports at once; a guest uses PeerJS first and falls back to MQTT. */
+let mqttWaiters = [];
+function loadMqtt(cb) { // CDN fallback: jsdelivr -> unpkg, like loadPeer
+  if (typeof mqtt !== "undefined") return cb(true);
+  mqttWaiters.push(cb);
+  if (mqttWaiters.length > 1) return;
+  const srcs = ["https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js",
+                "https://unpkg.com/mqtt@5.10.1/dist/mqtt.min.js"];
+  const next = i => {
+    if (typeof mqtt !== "undefined" || i >= srcs.length) {
+      const waiters = mqttWaiters; mqttWaiters = [];
+      waiters.forEach(w => w(typeof mqtt !== "undefined")); return;
+    }
+    const el = document.createElement("script");
+    el.src = srcs[i]; el.onload = () => next(i + 1); el.onerror = () => next(i + 1);
+    document.head.appendChild(el);
+  };
+  next(0);
+}
+/* Broker-cycling MQTT client. Tries MQTT_BROKERS in order; a broker that
+   connected before gets two same-broker retries on drop, then the next one.
+   handlers: onConnect(client, broker), onMessage(topic, msg, raw),
+   onStatus(kind, broker) kind: connecting|ready|down|failed, will() optional. */
+function startMqtt(code, gen, handlers) {
+  let stopped = false, idx = 0, client = null, broker = "", connected = false;
+  let connectTimer = null, retryTimer = null, drops = 0;
+  const ctl = {
+    client: () => client,
+    connected: () => !!(connected && client),
+    broker: () => broker,
+    publish(topic, payload, opts) {
+      if (!ctl.connected()) return false;
+      try { client.publish(topic, payload, opts || {}); return true; } catch { return false; }
+    },
+    nextBroker() { // guest: connected but no host here — try the next broker
+      if (stopped) return;
+      const c = client; client = null; connected = false; drops = 0;
+      clearTimeout(connectTimer); clearTimeout(retryTimer);
+      try { c && c.end(true); } catch {}
+      idx++; attempt();
+    },
+    stop(graceful) {
+      stopped = true;
+      clearTimeout(connectTimer); clearTimeout(retryTimer);
+      const c = client; client = null; connected = false;
+      if (c) { try { c.end(!graceful); } catch {}
+        if (graceful) setTimeout(() => { try { c.end(true); } catch {} }, 2000); }
+    }
+  };
+  function attempt() {
+    if (stopped || gen !== netGen) return;
+    broker = MQTT_BROKERS[idx % MQTT_BROKERS.length];
+    handlers.onStatus("connecting", broker);
+    let c;
+    try {
+      c = mqtt.connect(broker, {
+        clientId: "utube-" + me.id + "-" + Math.random().toString(36).slice(2, 8),
+        clean: true, reconnectPeriod: 0, connectTimeout: 6000, keepalive: 30,
+        will: handlers.will ? handlers.will() : undefined
+      });
+    } catch { idx++; retryTimer = setTimeout(attempt, 600); return; }
+    client = c; connected = false;
+    let downDone = false;
+    connectTimer = setTimeout(() => { if (!connected) down(false); }, 7000);
+    c.on("connect", () => {
+      if (stopped || client !== c || gen !== netGen) return;
+      connected = true; drops = 0; clearTimeout(connectTimer);
+      handlers.onStatus("ready", broker);
+      handlers.onConnect(c, broker);
+    });
+    c.on("message", (topic, payload) => {
+      if (stopped || client !== c || gen !== netGen) return;
+      const raw = payload ? payload.toString() : "";
+      let msg = null;
+      if (raw) { try { msg = JSON.parse(raw); } catch {} }
+      handlers.onMessage(topic, msg, raw);
+    });
+    function down(wasConnected) {
+      if (downDone || stopped || client !== c) return;
+      downDone = true; connected = false; clearTimeout(connectTimer);
+      handlers.onStatus("down", broker);
+      drops++;
+      // never connected here: move on. Dropped after connecting: retry the
+      // same broker twice (host/guests are probably still on it), then move.
+      if (!wasConnected || drops > 2) idx++;
+      retryTimer = setTimeout(attempt, wasConnected ? 2000 : 600);
+      try { c.end(true); } catch {}
+      if (client === c) client = null;
+    }
+    c.on("close", () => down(connected));
+    c.on("error", () => { if (!connected) down(false); }); // close follows when connected
+  }
+  loadMqtt(ok => {
+    if (stopped || gen !== netGen) return;
+    if (!ok) { handlers.onStatus("failed", ""); return; }
+    attempt();
+  });
+  return ctl;
+}
+function stopMqtt(clearRetained) {
+  if (!mqttCtl) return;
+  const ctl = mqttCtl, code = mqttCode;
+  mqttCtl = null; mqttCode = "";
+  if (clearRetained && ctl.connected())
+    ctl.publish(mqttTopics(code).state, "", {qos:1, retain:true});
+  ctl.stop(!!clearRetained);
+}
+/* Host: retained state publish, throttled (leading + trailing, 250ms). */
+let mqttPubAt = 0, mqttPubTimer = null;
+function mqttPublishState(force) {
+  if (!me.host || !S || !mqttCtl || !mqttCtl.connected() || mqttCode !== S.code) return;
+  const now = Date.now();
+  if (!force && now - mqttPubAt < 250) {
+    if (!mqttPubTimer) mqttPubTimer = setTimeout(() => {
+      mqttPubTimer = null; mqttPublishState(true);
+    }, 250 - (now - mqttPubAt));
+    return;
+  }
+  mqttPubAt = now;
+  mqttCtl.publish(mqttTopics(S.code).state, JSON.stringify(
+    {type:"state", state:S, people:peopleCount, hostId:me.id, ts:now}),
+    {qos:1, retain:true});
+}
+function renderHostNet() { // honest combined status: ready if either transport is
+  if (!me.host) return;
+  if (hostNet.peer === "ready" || hostNet.mqtt === "ready")
+    setNetStatus("ready", "● room online — guests can join" +
+      (hostNet.peer !== "ready" ? " (via MQTT fallback)"
+        : hostNet.mqtt === "ready" ? " (direct + MQTT fallback)" : " (direct)"));
+  else if (hostNet.peer === "error" && hostNet.mqtt === "error")
+    setNetStatus("error", "● room offline — guests cannot join; local playback still works");
+  else setNetStatus("connecting", "● connecting to room network… guests cannot join yet");
+}
+let mqttHeartbeat = null;
+function startHostMqtt(code, gen) {
+  const topics = mqttTopics(code);
+  mqttCode = code;
+  mqttCtl = startMqtt(code, gen, {
+    will: () => ({topic: topics.state, payload: "", qos:1, retain:true}),
+    onStatus(kind) {
+      if (gen !== netGen || !me.host) return;
+      hostNet.mqtt = kind === "ready" ? "ready" : kind === "failed" ? "error" : "connecting";
+      renderHostNet();
+    },
+    onConnect(c) {
+      c.subscribe([topics.action, topics.hello], {qos:1});
+      mqttPublishState(true);
+      clearInterval(mqttHeartbeat);
+      mqttHeartbeat = setInterval(() => { // fresh retained ts + presence expiry
+        if (gen !== netGen || !me.host) { clearInterval(mqttHeartbeat); return; }
+        const cutoff = Date.now() - 12000;
+        let changed = false;
+        mqttGuests.forEach((g, id) => { if (g.at < cutoff) { mqttGuests.delete(id); changed = true; } });
+        if (changed) { recountPeople(); broadcast(); }
+        mqttPublishState(true);
+      }, 5000);
+    },
+    onMessage(topic, msg) {
+      if (gen !== netGen || !me.host || !msg) return;
+      if (topic === topics.action) receiveGuestAction(msg.action, msg.from, msg.id);
+      else if (topic === topics.hello && msg.id && msg.id !== me.id) {
+        if (msg.bye) { if (mqttGuests.delete(msg.id)) { recountPeople(); broadcast(); } }
+        else {
+          const isNew = !mqttGuests.has(msg.id);
+          mqttGuests.set(msg.id, {name: String(msg.name || "guest").slice(0, 40), at: Date.now()});
+          if (isNew) recountPeople();
+          mqttPublishState(true); // answer hello with current state at once
+          if (isNew) broadcast();
+        }
+      }
+    }
+  });
+}
 function createRoom(code, then) {
   const explicit = !!code;
   code = code || makeCode();
   const gen = ++netGen; clearJoinTimers();
-  me.host = true; S = freshState(code); conns = []; hostConn = null; peopleCount = 1;
+  stopMqtt(me.host); clearInterval(mqttHeartbeat); // old room (code collision/recreate)
+  me.host = true; transport = null; mqttGuests.clear();
+  S = freshState(code); conns = []; hostConn = null; peopleCount = 1;
+  hostNet = {peer:"connecting", mqtt:"connecting"};
   enterRoomUI();
-  setNetStatus("connecting", "● connecting to room network… guests cannot join yet");
+  renderHostNet();
+  startHostMqtt(code, gen); // fallback transport alongside PeerJS
   let thenDone = false;
   const finish = () => { if (!thenDone) { thenDone = true; then && then(); } };
   loadPeer(ok => {
     if (gen !== netGen) return;
-    if (!ok) { setNetStatus("error", "● room network failed to load — local only, guests cannot join");
-      note("PeerJS failed to load — room works locally only."); finish(); return; }
+    if (!ok) { hostNet.peer = "error"; renderHostNet();
+      if (hostNet.mqtt !== "ready")
+        note("PeerJS failed to load — guests can still join via the MQTT fallback.");
+      finish(); return; }
     let regAttempt = 0, everOpen = false, reregisterPending = false;
     const register = () => {
       if (gen !== netGen || !me.host || !S || S.code !== code) return;
@@ -526,18 +769,18 @@ function createRoom(code, then) {
         if (gen !== netGen || peer !== p) return;
         settled = true; everOpen = true; regAttempt = 0;
         pendingStart = null;
-        setNetStatus("ready", "● room online — guests can join");
+        hostNet.peer = "ready"; renderHostNet();
         note(""); finish();
       });
       p.on("connection", c => {
         if (gen !== netGen || peer !== p) return;
         if (!conns.includes(c)) conns.push(c);
-        const recount = () => { peopleCount = conns.filter(x => x.open).length + 1; renderPeople(); };
+        const recount = recountPeople;
         c.on("open", () => { recount();
           try { c.send({type:"state", state:S, people:peopleCount}); } catch {} broadcast(); });
         c.on("data", d => {
           if (gen !== netGen) return;
-          if (d.type === "action") applyAction(d.action, false, d.from);
+          if (d.type === "action") receiveGuestAction(d.action, d.from, d.id);
           if (d.type === "hello") { recount();
             try { c.send({type:"state", state:S, people:peopleCount}); } catch {} broadcast(); }
         });
@@ -547,7 +790,7 @@ function createRoom(code, then) {
       });
       p.on("disconnected", () => {
         if (gen !== netGen || peer !== p || p.destroyed) return;
-        setNetStatus("connecting", "● room network dropped — reconnecting, guests may not join yet…");
+        hostNet.peer = "connecting"; renderHostNet();
         try { p.reconnect(); } catch { scheduleReregister("disconnected"); }
         // reconnect() is silent if it fails; re-register fresh if still down
         setTimeout(() => { if (gen === netGen && peer === p && !p.destroyed && p.disconnected)
@@ -567,7 +810,7 @@ function createRoom(code, then) {
         if (everOpen && ["network","server-error","socket-error","socket-closed"].includes(type) &&
             !p.destroyed) {
           // signaling dropped but guest channels may live: reconnect same id first
-          setNetStatus("connecting", "● room network " + type + " — reconnecting, guests may not join yet…");
+          hostNet.peer = "connecting"; renderHostNet();
           try { p.reconnect(); } catch { scheduleReregister(type); return; }
           setTimeout(() => { if (gen === netGen && peer === p && (p.destroyed || p.disconnected))
             scheduleReregister(type); }, 6000);
@@ -581,12 +824,12 @@ function createRoom(code, then) {
       if (gen !== netGen || !me.host || !S || S.code !== code || reregisterPending) return;
       reregisterPending = true;
       if (regAttempt >= 6) {
-        setNetStatus("error", "● room offline (" + why + ") — guests cannot join; local playback still works");
-        note("Room network: " + why + " — guests cannot join, local playback still works.");
+        hostNet.peer = "error"; renderHostNet();
+        if (hostNet.mqtt !== "ready")
+          note("Room network: " + why + " — guests cannot join, local playback still works.");
         finish(); return;
       }
-      setNetStatus("connecting", "● room network " + why + " — re-registering room " + code +
-        " (try " + (regAttempt + 1) + "), guests cannot join yet…");
+      hostNet.peer = "connecting"; renderHostNet();
       const old = peer;
       setTimeout(() => {
         reregisterPending = false;
@@ -605,24 +848,130 @@ function joinRoom(code, opts) {
   if (!/^[A-Z0-9]{4,8}$/.test(code)) { lobbyMsg("Room code looks wrong."); return; }
   const rejoin = !!(opts && opts.rejoin && S && S.code === code);
   const gen = ++netGen; clearJoinTimers();
-  me.host = false; lastJoinCode = code;
+  if (me.host) stopMqtt(true); else guestMqttBye();
+  clearInterval(mqttHeartbeat);
+  me.host = false; transport = null; lastJoinCode = code;
   if (!rejoin) { S = null; peopleCount = 1; }
   try { peer && peer.destroy(); } catch {} peer = null; hostConn = null; conns = [];
   $("joinCode").value = code;
   $("joinRetry").classList.add("hidden");
   const status = t => { if (rejoin) setNetStatus("connecting", "● " + t); else lobbyMsg(t); };
   status("Joining room " + code + "…");
+  const startedAt = Date.now();
+  let joined = false, peerExhausted = false, mqttExhausted = false, mqttStarted = false;
+  let brokerWaitTimer = null, sawStaleState = false, lastStateAt = 0, brokerWaits = 0;
+  const succeed = (d, via) => {
+    if (gen !== netGen || joined) return;
+    joined = true; transport = via; lastStateAt = Date.now();
+    clearJoinTimers(); clearTimeout(brokerWaitTimer);
+    if (via === "peer") { guestMqttBye(); }        // direct won: drop fallback
+    else { try { peer && peer.destroy(); } catch {} peer = null; hostConn = null; }
+    lobbyMsg(""); $("joinRetry").classList.add("hidden");
+    const first = !S;
+    S = d.state; peopleCount = d.people || 1;
+    if (first && S.playing) pillUntil = Date.now() + 10000;
+    if (first) enterRoomUI();
+    setNetStatus("ready", "● connected to host" +
+      (via === "mqtt" ? " (MQTT fallback — direct connection blocked)" : " (direct)"));
+    note(""); renderAll();
+  };
+  const giveUp = why => {
+    if (gen !== netGen || joined) return;
+    clearJoinTimers(); clearTimeout(brokerWaitTimer); clearInterval(mqttHeartbeat);
+    guestMqttBye();
+    try { peer && peer.destroy(); } catch {} peer = null; hostConn = null;
+    const secs = Math.round((Date.now() - startedAt) / 1000);
+    const msg = "Could not join room " + code + " after " + secs + "s (" + why + "). " +
+      "Tried direct connection (" + JOIN_ATTEMPTS + " attempts) and the MQTT fallback. " +
+      "Host may be offline or the code may be wrong. Ask the host to keep the room open " +
+      "until it shows “room online”, then retry.";
+    if (rejoin) { setNetStatus("error", "● disconnected from host — could not rejoin room " + code);
+      note(msg); }
+    else lobbyMsg(msg);
+    $("joinRetry").classList.remove("hidden");
+  };
+  const maybeGiveUp = why => { if (peerExhausted && mqttExhausted) giveUp(why); };
+  joinTimer(() => giveUp("timed out"), 65000); // overall cap, both transports
+  /* MQTT fallback: starts if PeerJS has not joined within ~7s (or at once if
+     PeerJS cannot even load). Cycles brokers until the host's state appears —
+     the host sits on the first broker it could reach, so cycling finds it. */
+  const startGuestMqtt = () => {
+    if (gen !== netGen || joined || mqttStarted) return;
+    mqttStarted = true;
+    const topics = mqttTopics(code);
+    mqttCode = code;
+    const hello = () => { if (mqttCtl && mqttCtl.connected())
+      mqttCtl.publish(topics.hello,
+        JSON.stringify({id:me.id, name:me.name, ts:Date.now()}), {qos:0}); };
+    status("Joining room " + code + "… direct connection slow, trying MQTT fallback…");
+    mqttCtl = startMqtt(code, gen, {
+      onStatus(kind) {
+        if (gen !== netGen) return;
+        if (kind === "failed" && !joined) {
+          mqttExhausted = true; maybeGiveUp("fallback failed to load");
+        } else if (kind === "down" && joined && transport === "mqtt") {
+          setNetStatus("connecting", "● fallback connection dropped — reconnecting…");
+        }
+      },
+      onConnect(c) {
+        c.subscribe(topics.state, {qos:1});
+        hello();
+        clearInterval(mqttHeartbeat);
+        mqttHeartbeat = setInterval(() => {
+          if (gen !== netGen) { clearInterval(mqttHeartbeat); return; }
+          hello(); // presence for the host's people count
+          if (joined && transport === "mqtt" && Date.now() - lastStateAt > 25000) {
+            // host heartbeat gone: room ended or host vanished
+            clearInterval(mqttHeartbeat);
+            setNetStatus("error", "● host disconnected — rejoining…");
+            note("Host disconnected. Your player keeps its position; rejoining room " + code + "…");
+            joinRoom(code, {rejoin:true});
+          }
+        }, 5000);
+        if (joined) {
+          if (transport === "mqtt")
+            setNetStatus("ready", "● connected to host (MQTT fallback — direct connection blocked)");
+          return;
+        }
+        clearTimeout(brokerWaitTimer);
+        brokerWaitTimer = setTimeout(() => {
+          if (gen !== netGen || joined) return;
+          brokerWaits++;
+          if (brokerWaits >= MQTT_BROKERS.length * 2) {
+            mqttExhausted = true; guestMqttBye(); maybeGiveUp("host not found on fallback");
+            return;
+          }
+          status("Joining room " + code + "… trying next fallback broker…");
+          if (mqttCtl) mqttCtl.nextBroker();
+        }, 10000);
+      },
+      onMessage(topic, msg) {
+        if (gen !== netGen || topic !== topics.state) return;
+        if (!msg || !msg.state || msg.state.code !== code) return; // cleared/foreign
+        if (!joined) {
+          if (!mqttStateFresh(msg) && !sawStaleState) {
+            // retained state from a possibly-dead host: confirm liveness —
+            // a live host answers hello with a fresh state immediately
+            sawStaleState = true; hello();
+            status("Joining room " + code + "… found room on fallback, confirming host is live…");
+            return;
+          }
+          succeed(msg, "mqtt");
+        } else if (transport === "mqtt") {
+          lastStateAt = Date.now();
+          S = msg.state; peopleCount = msg.people || 1; renderAll();
+        }
+      }
+    });
+  };
+  joinTimer(startGuestMqtt, 7000);
   loadPeer(ok => {
-    if (gen !== netGen) return;
-    if (!ok) {
-      lobbyMsg("PeerJS failed to load — cannot join room " + code + ". Check connection and retry.");
-      $("joinRetry").classList.remove("hidden"); return;
-    }
-    const startedAt = Date.now();
-    let joined = false;
+    if (gen !== netGen || joined) return;
+    if (!ok) { peerExhausted = true; startGuestMqtt(); maybeGiveUp("PeerJS failed to load"); return; }
     const attempt = n => {
       if (gen !== netGen || joined) return;
-      status("Joining room " + code + "… attempt " + n + "/" + JOIN_ATTEMPTS);
+      if (!mqttStarted)
+        status("Joining room " + code + "… attempt " + n + "/" + JOIN_ATTEMPTS);
       let p = null, deadline = null, attemptDone = false;
       const fail = (attemptNo, why) => {
         if (gen !== netGen || joined || attemptDone) return;
@@ -630,24 +979,18 @@ function joinRoom(code, opts) {
         try { p && p.destroy(); } catch {}
         if (peer === p) peer = null;
         if (hostConn && hostConn.peer === peerId(code)) hostConn = null;
-        if (attemptNo >= JOIN_ATTEMPTS) { giveUp(why); return; }
+        if (attemptNo >= JOIN_ATTEMPTS) {
+          peerExhausted = true;
+          if (!mqttExhausted)
+            status("Joining room " + code + "… direct connection failed (" + why +
+              "), waiting on MQTT fallback…");
+          maybeGiveUp(why); return;
+        }
         const delay = joinNextDelay(attemptNo, Date.now() - startedAt);
-        status("Joining room " + code + "… " + why + ", retrying (" +
-          (attemptNo + 1) + "/" + JOIN_ATTEMPTS + ")");
+        if (!mqttStarted)
+          status("Joining room " + code + "… " + why + ", retrying (" +
+            (attemptNo + 1) + "/" + JOIN_ATTEMPTS + ")");
         joinTimer(() => attempt(attemptNo + 1), delay);
-      };
-      const giveUp = why => {
-        if (gen !== netGen || joined) return;
-        clearJoinTimers();
-        const secs = Math.round((Date.now() - startedAt) / 1000);
-        const msg = "Could not join room " + code + " after " + JOIN_ATTEMPTS +
-          " attempts over " + secs + "s (" + why + "). Host may be offline, the code may be wrong, " +
-          "or this network blocks the room connection. Ask the host to keep the room open until it " +
-          "shows “room online”, then retry.";
-        if (rejoin) { setNetStatus("error", "● disconnected from host — could not rejoin room " + code);
-          note(msg); }
-        else lobbyMsg(msg);
-        $("joinRetry").classList.remove("hidden");
       };
       try { p = new Peer(); } catch { fail(n, "create failed"); return; }
       peer = p;
@@ -668,22 +1011,13 @@ function joinRoom(code, opts) {
         });
         conn.on("data", d => {
           if (gen !== netGen || !d || d.type !== "state" || !d.state) return;
-          if (!joined) {
-            joined = true; attemptDone = true; clearJoinTimers();
-            lobbyMsg(""); $("joinRetry").classList.add("hidden");
-            const first = !S;
-            S = d.state; peopleCount = d.people || 1;
-            if (first && S.playing) pillUntil = Date.now() + 10000;
-            if (first) enterRoomUI();
-            setNetStatus("ready", "● connected to host");
-            note(""); renderAll();
-          } else {
-            S = d.state; peopleCount = d.people || 1; renderAll();
-          }
+          if (!joined) { attemptDone = true; succeed(d, "peer"); }
+          else if (transport === "peer") { S = d.state; peopleCount = d.people || 1; renderAll(); }
         });
         conn.on("close", () => {
           if (gen !== netGen) return;
           if (!joined) { fail(n, "connection closed"); return; }
+          if (transport !== "peer") return;
           if (hostConn === conn) hostConn = null;
           setNetStatus("error", "● host disconnected — rejoining…");
           note("Host disconnected. Your player keeps its position; rejoining room " + code + "…");
@@ -703,8 +1037,18 @@ function joinRoom(code, opts) {
     attempt(1);
   });
 }
+function guestMqttBye() { // guest leaving MQTT: tell host, then disconnect
+  clearInterval(mqttHeartbeat);
+  if (mqttCtl && mqttCtl.connected() && mqttCode)
+    mqttCtl.publish(mqttTopics(mqttCode).hello,
+      JSON.stringify({id:me.id, bye:true}), {qos:0});
+  stopMqtt(false);
+}
 function leaveRoom() {
   netGen++; clearJoinTimers(); // cancel join retries / host re-register callbacks
+  clearInterval(mqttHeartbeat);
+  if (me.host) stopMqtt(true); else guestMqttBye(); // host clears retained state
+  transport = null; mqttGuests.clear();
   try { peer && peer.destroy(); } catch {}
   peer = null; conns = []; hostConn = null;
   stopAllPlayers();
@@ -1981,7 +2325,8 @@ function init() {
   };
   routeBtn("adblockBtn", "adblock"); routeBtn("vpnBtn", "vpn");
   $("copyDiag").onclick = e => copyText(JSON.stringify({
-    hosting: S?.video?.hosting, route: diag.route, player: diag.player, frame: diag.frame,
+    hosting: S?.video?.hosting, transport: me.host ? "host" : transport,
+    route: diag.route, player: diag.player, frame: diag.frame,
     error: diag.error, roomSecond: S ? Math.floor(roomPos(Date.now())) : null,
     playing: S?.playing, viewport: innerWidth + "x" + innerHeight,
     ua: navigator.userAgent.slice(0, 120)
