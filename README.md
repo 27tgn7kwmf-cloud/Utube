@@ -25,6 +25,13 @@ from the host's browser. Consequences, honestly:
 
 - The host tab must stay open; if the host leaves, the room ends.
 - Room codes live in the URL hash (`#ABC123`) — share the link or the code.
+- The room bar shows the network state: guests can only join once the host
+  shows "● room online" (Share/Link warn before that). A dropped host
+  connection reconnects/re-registers the same room id automatically.
+- Joining retries up to 5 times over ~30s with a fresh connection each time
+  (broker/WebRTC flakiness, host registration appearing late), shows
+  "Joining room CODE… attempt n/5", and only then gives up with a Retry
+  button. A guest whose host drops re-joins automatically the same way.
 - No accounts, no database, nothing stored server-side by this app.
 
 ## Playback

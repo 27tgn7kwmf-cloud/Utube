@@ -35,7 +35,8 @@
       <button type="button" data-test="vimeo">Test embed</button>
     </div>
     <p class="hint small">Tests check playback technology on your device: YouTube embed · native mp4 · HLS stream · Vimeo embed.</p>
-    <div id="lobbyMsg" class="msg" role="status"></div>
+    <div id="lobbyMsg" class="msg" role="status" aria-live="polite"></div>
+    <button type="button" id="joinRetry" class="hidden">Retry join</button>
   </section>
 
   <!-- ROOM -->
@@ -49,6 +50,7 @@
       </div>
       <div id="people" title="People in room">1</div>
     </div>
+    <div id="netStatus" class="netstatus" role="status" aria-live="polite"></div>
 
     <div id="stage">
       <div id="playerBox">

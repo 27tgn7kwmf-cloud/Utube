@@ -378,9 +378,24 @@ function customEntryVideo(source, entry) {
   return v;
 }
 
+/* Guest join retry plan (pure): the public broker/WebRTC handshake is flaky —
+   a single peer-unavailable often just means the host registration was not
+   visible yet. 5 fresh-Peer attempts spread over ~30s before giving up. */
+const JOIN_ATTEMPTS = 5;
+const JOIN_ATTEMPT_MS = 6000;                 // per-attempt deadline
+const joinRetryDelay = attempt =>              // minimum pause before attempt n+1
+  attempt >= JOIN_ATTEMPTS ? 0 : 800 * attempt;
+/* Attempts start on a 6s grid (0/6/12/18/24s) even when peer-unavailable
+   returns instantly, so a host registration that appears late still gets
+   found inside the 30s window instead of burning all retries in 2 seconds. */
+const joinNextDelay = (attempt, elapsedMs) => attempt >= JOIN_ATTEMPTS ? 0 :
+  Math.max(joinRetryDelay(attempt), attempt * JOIN_ATTEMPT_MS - Math.max(0, elapsedMs));
+const JOIN_DEADLINE_MS = JOIN_ATTEMPTS * JOIN_ATTEMPT_MS; // 30000
+
 if (typeof module !== "undefined") module.exports = {parseLink, embedUrl, extractUrl, HOSTINGS, parsePlaylist, extractStreamLinks,
   coreTitle, titleMatchScore, customSourceId, normalizeCustomSource, sanitizeCustomSources,
-  bestTitleMatch, customEntryVideo};
+  bestTitleMatch, customEntryVideo, JOIN_ATTEMPTS, JOIN_ATTEMPT_MS, JOIN_DEADLINE_MS,
+  joinRetryDelay, joinNextDelay};
 
 /* ---------- app (browser only) ---------- */
 if (typeof document !== "undefined") {
@@ -406,7 +421,10 @@ let hlsPlayer = null, hlsSrc = "", hlsWaiters = []; // hls.js (MSE) instance + i
 let lastSeekAt = 0, lastHostSyncAt = 0, wasCountdown = false, pillUntil = 0;
 let sigChat = "", sigQueue = "", sigSources = "", lastGuestPlayAt = 0, lastTapAt = 0;
 let pendingStart = null;   // staged+started before PeerJS open; reapplied if room is recreated
-let roomReady = false;
+let roomReady = false;     // host: broker registration live, guests can join. guest: state received
+let netGen = 0;            // bumped on every create/join/leave; stale Peer callbacks check it
+let joinTimers = [];       // pending join retry/hello timers, cleared on success/leave
+let lastJoinCode = "";     // for the Retry join button
 let ytPendingPrime = null; // {id,pos} prime queued until YT API/player ready
 let ytPrimed = false, ytForcePlayUntil = 0, countdownHoldUntil = 0; // post-zero grace: seek settles, host must not adopt primed position
 let lastPauseAt = 0, prevPlaying = null; // manual-pause grace: host tick must not resurrect playback
@@ -462,6 +480,14 @@ function sendAction(action) {
     note("Host only room — only the host can control playback.");
   else if (hostConn) hostConn.send({type:"action", action, from:me.name});
 }
+function setNetStatus(kind, text) { // kind: connecting | ready | error | "" (hidden text)
+  roomReady = kind === "ready";
+  const el = $("netStatus"); if (!el) return;
+  el.className = "netstatus" + (kind ? " " + kind : "");
+  if (el.textContent !== (text || "")) el.textContent = text || "";
+}
+function clearJoinTimers() { joinTimers.forEach(clearTimeout); joinTimers = []; }
+function joinTimer(fn, ms) { const t = setTimeout(fn, ms); joinTimers.push(t); return t; }
 function loadPeer(cb) { // CDN fallback: unpkg -> jsdelivr
   if (typeof Peer !== "undefined") return cb(true);
   const srcs = ["https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js",
@@ -476,70 +502,216 @@ function loadPeer(cb) { // CDN fallback: unpkg -> jsdelivr
   next(0);
 }
 function createRoom(code, then) {
+  const explicit = !!code;
   code = code || makeCode();
-  me.host = true; S = freshState(code); roomReady = false;
+  const gen = ++netGen; clearJoinTimers();
+  me.host = true; S = freshState(code); conns = []; hostConn = null; peopleCount = 1;
   enterRoomUI();
+  setNetStatus("connecting", "● connecting to room network… guests cannot join yet");
   let thenDone = false;
   const finish = () => { if (!thenDone) { thenDone = true; then && then(); } };
   loadPeer(ok => {
-  if (!ok) { note("PeerJS failed to load — room works locally only."); finish(); return; }
-  peer = new Peer(peerId(code));
-  peer.on("open", () => { roomReady = true; pendingStart = null; note(""); finish(); });
-  peer.on("connection", c => {
-    conns.push(c); peopleCount = conns.length + 1;
-    c.on("data", d => {
-      if (d.type === "action") applyAction(d.action, false, d.from);
-      if (d.type === "hello") { c.send({type:"state", state:S, people:peopleCount}); broadcast(); }
-    });
-    c.on("close", () => { conns = conns.filter(x => x !== c); peopleCount = conns.length + 1; renderPeople(); broadcast(); });
-    renderPeople();
-  });
-  peer.on("error", e => {
-    if (e.type === "unavailable-id" && !thenDone) { peer.destroy(); createRoom(makeCode(), then);
-      if (pendingStart) { const ps = pendingStart; stageWithSources(ps.video, true, ps.sources); } }
-    else { note("Room network: " + e.type + " — local playback still works."); finish(); }
-  });
-  setTimeout(finish, 6000); // never lose the staged video to a slow broker
+    if (gen !== netGen) return;
+    if (!ok) { setNetStatus("error", "● room network failed to load — local only, guests cannot join");
+      note("PeerJS failed to load — room works locally only."); finish(); return; }
+    let regAttempt = 0, everOpen = false, reregisterPending = false;
+    const register = () => {
+      if (gen !== netGen || !me.host || !S || S.code !== code) return;
+      regAttempt++;
+      let p;
+      try { p = new Peer(peerId(code)); } catch { scheduleReregister("create failed"); return; }
+      peer = p;
+      let settled = false; // this registration reached open or a terminal error
+      p.on("open", () => {
+        if (gen !== netGen || peer !== p) return;
+        settled = true; everOpen = true; regAttempt = 0;
+        pendingStart = null;
+        setNetStatus("ready", "● room online — guests can join");
+        note(""); finish();
+      });
+      p.on("connection", c => {
+        if (gen !== netGen || peer !== p) return;
+        if (!conns.includes(c)) conns.push(c);
+        const recount = () => { peopleCount = conns.filter(x => x.open).length + 1; renderPeople(); };
+        c.on("open", () => { recount();
+          try { c.send({type:"state", state:S, people:peopleCount}); } catch {} broadcast(); });
+        c.on("data", d => {
+          if (gen !== netGen) return;
+          if (d.type === "action") applyAction(d.action, false, d.from);
+          if (d.type === "hello") { recount();
+            try { c.send({type:"state", state:S, people:peopleCount}); } catch {} broadcast(); }
+        });
+        c.on("close", () => { conns = conns.filter(x => x !== c); recount(); broadcast(); });
+        c.on("error", () => { conns = conns.filter(x => x !== c); recount(); });
+        recount();
+      });
+      p.on("disconnected", () => {
+        if (gen !== netGen || peer !== p || p.destroyed) return;
+        setNetStatus("connecting", "● room network dropped — reconnecting, guests may not join yet…");
+        try { p.reconnect(); } catch { scheduleReregister("disconnected"); }
+        // reconnect() is silent if it fails; re-register fresh if still down
+        setTimeout(() => { if (gen === netGen && peer === p && !p.destroyed && p.disconnected)
+          scheduleReregister("disconnected"); }, 6000);
+      });
+      p.on("error", e => {
+        if (gen !== netGen || peer !== p) return;
+        const type = (e && e.type) || "error";
+        if (type === "unavailable-id" && !everOpen && !explicit && regAttempt === 1) {
+          // auto-generated code collided with a live room: take a fresh code
+          settled = true; try { p.destroy(); } catch {}
+          createRoom(makeCode(), then);
+          if (pendingStart) { const ps = pendingStart; stageWithSources(ps.video, true, ps.sources); }
+          return;
+        }
+        if (type === "peer-unavailable") return; // a guest vanished; host registration is fine
+        if (everOpen && ["network","server-error","socket-error","socket-closed"].includes(type) &&
+            !p.destroyed) {
+          // signaling dropped but guest channels may live: reconnect same id first
+          setNetStatus("connecting", "● room network " + type + " — reconnecting, guests may not join yet…");
+          try { p.reconnect(); } catch { scheduleReregister(type); return; }
+          setTimeout(() => { if (gen === netGen && peer === p && (p.destroyed || p.disconnected))
+            scheduleReregister(type); }, 6000);
+          return;
+        }
+        if (!settled || everOpen) scheduleReregister(type);
+      });
+      p.on("close", () => { if (gen === netGen && peer === p && everOpen) scheduleReregister("closed"); });
+    };
+    const scheduleReregister = why => {
+      if (gen !== netGen || !me.host || !S || S.code !== code || reregisterPending) return;
+      reregisterPending = true;
+      if (regAttempt >= 6) {
+        setNetStatus("error", "● room offline (" + why + ") — guests cannot join; local playback still works");
+        note("Room network: " + why + " — guests cannot join, local playback still works.");
+        finish(); return;
+      }
+      setNetStatus("connecting", "● room network " + why + " — re-registering room " + code +
+        " (try " + (regAttempt + 1) + "), guests cannot join yet…");
+      const old = peer;
+      setTimeout(() => {
+        reregisterPending = false;
+        if (gen !== netGen) return;
+        try { old && old.destroy(); } catch {}
+        register();
+      }, Math.max(800, Math.min(8000, 1200 * regAttempt)));
+      finish(); // never lose the staged video to a slow broker
+    };
+    register();
+    setTimeout(finish, 6000);
   });
 }
-function joinRoom(code) {
-  code = code.trim().toUpperCase();
+function joinRoom(code, opts) {
+  code = String(code || "").trim().toUpperCase();
   if (!/^[A-Z0-9]{4,8}$/.test(code)) { lobbyMsg("Room code looks wrong."); return; }
-  me.host = false;
+  const rejoin = !!(opts && opts.rejoin && S && S.code === code);
+  const gen = ++netGen; clearJoinTimers();
+  me.host = false; lastJoinCode = code;
+  if (!rejoin) { S = null; peopleCount = 1; }
+  try { peer && peer.destroy(); } catch {} peer = null; hostConn = null; conns = [];
+  $("joinCode").value = code;
+  $("joinRetry").classList.add("hidden");
+  const status = t => { if (rejoin) setNetStatus("connecting", "● " + t); else lobbyMsg(t); };
+  status("Joining room " + code + "…");
   loadPeer(ok => {
-  if (!ok) { lobbyMsg("PeerJS failed to load — cannot join."); return; }
-  peer = new Peer();
-  peer.on("open", () => {
-    hostConn = peer.connect(peerId(code), {reliable:true});
-    const timer = setTimeout(() => {
-      lobbyMsg("Room " + code + " not found — host may be offline.");
-      try { peer.destroy(); } catch {} peer = null;
-    }, 8000);
-    hostConn.on("open", () => { clearTimeout(timer); hostConn.send({type:"hello", from:me.name}); });
-    hostConn.on("data", d => {
-      if (d.type === "state") {
-        const first = !S;
-        S = d.state; peopleCount = d.people || 1;
-        if (first && S.playing) pillUntil = Date.now() + 10000;
-        if (first) enterRoomUI();
-        renderAll();
-      }
-    });
-    hostConn.on("close", () => note("Host disconnected. Your player keeps its position; rejoin when the host is back."));
-  });
-  peer.on("error", e => {
-    lobbyMsg(e.type === "peer-unavailable"
-      ? "Room " + code + " not found — host may be offline." : "Join failed: " + e.type);
-  });
+    if (gen !== netGen) return;
+    if (!ok) {
+      lobbyMsg("PeerJS failed to load — cannot join room " + code + ". Check connection and retry.");
+      $("joinRetry").classList.remove("hidden"); return;
+    }
+    const startedAt = Date.now();
+    let joined = false;
+    const attempt = n => {
+      if (gen !== netGen || joined) return;
+      status("Joining room " + code + "… attempt " + n + "/" + JOIN_ATTEMPTS);
+      let p = null, deadline = null, attemptDone = false;
+      const fail = (attemptNo, why) => {
+        if (gen !== netGen || joined || attemptDone) return;
+        attemptDone = true; clearTimeout(deadline);
+        try { p && p.destroy(); } catch {}
+        if (peer === p) peer = null;
+        if (hostConn && hostConn.peer === peerId(code)) hostConn = null;
+        if (attemptNo >= JOIN_ATTEMPTS) { giveUp(why); return; }
+        const delay = joinNextDelay(attemptNo, Date.now() - startedAt);
+        status("Joining room " + code + "… " + why + ", retrying (" +
+          (attemptNo + 1) + "/" + JOIN_ATTEMPTS + ")");
+        joinTimer(() => attempt(attemptNo + 1), delay);
+      };
+      const giveUp = why => {
+        if (gen !== netGen || joined) return;
+        clearJoinTimers();
+        const secs = Math.round((Date.now() - startedAt) / 1000);
+        const msg = "Could not join room " + code + " after " + JOIN_ATTEMPTS +
+          " attempts over " + secs + "s (" + why + "). Host may be offline, the code may be wrong, " +
+          "or this network blocks the room connection. Ask the host to keep the room open until it " +
+          "shows “room online”, then retry.";
+        if (rejoin) { setNetStatus("error", "● disconnected from host — could not rejoin room " + code);
+          note(msg); }
+        else lobbyMsg(msg);
+        $("joinRetry").classList.remove("hidden");
+      };
+      try { p = new Peer(); } catch { fail(n, "create failed"); return; }
+      peer = p;
+      const remaining = JOIN_DEADLINE_MS - (Date.now() - startedAt);
+      deadline = joinTimer(() => fail(n, "timed out"),
+        Math.max(1000, Math.min(JOIN_ATTEMPT_MS, remaining)));
+      p.on("open", () => {
+        if (gen !== netGen || joined || attemptDone || peer !== p) return;
+        let conn;
+        try { conn = p.connect(peerId(code), {reliable:true}); }
+        catch { fail(n, "connect failed"); return; }
+        hostConn = conn;
+        const hello = () => { if (!joined && conn.open) try { conn.send({type:"hello", from:me.name}); } catch {} };
+        conn.on("open", () => { hello();
+          // hello can be lost on a half-open channel; repeat until state arrives
+          const again = () => { if (!joined && gen === netGen && !attemptDone) { hello(); joinTimer(again, 1500); } };
+          joinTimer(again, 1500);
+        });
+        conn.on("data", d => {
+          if (gen !== netGen || !d || d.type !== "state" || !d.state) return;
+          if (!joined) {
+            joined = true; attemptDone = true; clearJoinTimers();
+            lobbyMsg(""); $("joinRetry").classList.add("hidden");
+            const first = !S;
+            S = d.state; peopleCount = d.people || 1;
+            if (first && S.playing) pillUntil = Date.now() + 10000;
+            if (first) enterRoomUI();
+            setNetStatus("ready", "● connected to host");
+            note(""); renderAll();
+          } else {
+            S = d.state; peopleCount = d.people || 1; renderAll();
+          }
+        });
+        conn.on("close", () => {
+          if (gen !== netGen) return;
+          if (!joined) { fail(n, "connection closed"); return; }
+          if (hostConn === conn) hostConn = null;
+          setNetStatus("error", "● host disconnected — rejoining…");
+          note("Host disconnected. Your player keeps its position; rejoining room " + code + "…");
+          joinTimer(() => { if (gen === netGen) joinRoom(code, {rejoin:true}); }, 1000);
+        });
+        conn.on("error", () => { if (!joined) fail(n, "connection error"); });
+      });
+      p.on("disconnected", () => { if (!joined) fail(n, "network dropped"); });
+      p.on("error", e => {
+        if (gen !== netGen || joined) return;
+        const type = (e && e.type) || "error";
+        // peer-unavailable = host id not visible on the broker (yet). Not final:
+        // destroy this Peer and retry on the 6s grid with a fresh one.
+        fail(n, type === "peer-unavailable" ? "host not found yet" : type);
+      });
+    };
+    attempt(1);
   });
 }
 function leaveRoom() {
+  netGen++; clearJoinTimers(); // cancel join retries / host re-register callbacks
   try { peer && peer.destroy(); } catch {}
   peer = null; conns = []; hostConn = null;
   stopAllPlayers();
   if (S) { localStorage.setItem("utube-last-room", S.code);
            localStorage.setItem("utube-last-host", me.host ? "1" : ""); }
-  S = null; appliedKey = ""; pendingStart = null; roomReady = false; ytPrimed = false;
+  S = null; appliedKey = ""; pendingStart = null; ytPrimed = false;
+  setNetStatus("", ""); lobbyMsg(""); $("joinRetry").classList.add("hidden");
   updateHostChips();
   $("room").classList.add("hidden"); $("lobby").classList.remove("hidden");
   history.replaceState(null, "", location.pathname);
@@ -1743,6 +1915,7 @@ function init() {
   $("roomInput").onkeydown = e => { if (e.key === "Enter") handleInput(e.target.value); };
   $("joinBtn").onclick = () => joinRoom($("joinCode").value);
   $("joinCode").onkeydown = e => { if (e.key === "Enter") joinRoom(e.target.value); };
+  $("joinRetry").onclick = () => joinRoom(lastJoinCode || $("joinCode").value);
   $("rejoinBtn").onclick = () => {
     const code = localStorage.getItem("utube-last-room") || "";
     if (!code) return;
@@ -1756,17 +1929,23 @@ function init() {
       stageWithSources({...v});
     }));
   $("leaveBtn").onclick = leaveRoom;
+  const warnNotReady = () => { if (me.host && !roomReady)
+    note("Room is not online yet — wait for “● room online” before guests open the link, or they may not find the room."); };
   $("copyCode").onclick = e => S && copyText(S.code, e.target);
-  $("copyLink").onclick = e => S && copyText(location.origin + location.pathname + "#" + S.code, e.target);
+  $("copyLink").onclick = e => { if (!S) return; warnNotReady();
+    copyText(location.origin + location.pathname + "#" + S.code, e.target); };
   $("shareBtn").onclick = async e => {
     if (!S) return;
+    warnNotReady();
     const url = location.origin + location.pathname + "#" + S.code;
     const data = {title: "Utube room " + S.code, text: "Watch together — Utube room " + S.code, url};
     if (navigator.share && (!navigator.canShare || navigator.canShare(data))) {
       try { await navigator.share(data); return; }
       catch (err) { if (err && err.name === "AbortError") return; }
     }
-    copyText(url, e.target); note("Invite link copied: " + url);
+    copyText(url, e.target);
+    note("Invite link copied: " + url + (me.host && !roomReady
+      ? " — room not online yet, wait for “● room online” before guests open it." : ""));
   };
   document.addEventListener("pointerdown", e => {
     const now = Date.now(); if (now - lastTapAt < 300) return; lastTapAt = now;

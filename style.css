@@ -123,3 +123,10 @@ button.host.custom{border-style:dashed}
 button.hostremove{min-height:44px;padding:0 10px;font-size:13px;color:var(--mut);background:#0d0d0d}
 button.hostremove:active{color:var(--red);border-color:var(--red)}
 #customSourceName{flex:1}
+
+/* room network status + join retry */
+.netstatus{font-family:var(--mono);font-size:11.5px;color:var(--mut);min-height:16px;margin:0 0 8px}
+.netstatus.ready{color:var(--green)}
+.netstatus.connecting{color:var(--amber)}
+.netstatus.error{color:var(--red)}
+#joinRetry{margin:2px 0 8px}
