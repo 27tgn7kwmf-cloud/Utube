@@ -5,6 +5,11 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Utube — watch together</title>
 <meta name="description" content="Minimal watch-together video aggregator. Paste a link, share a room code, watch in sync.">
+<link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+<link rel="preconnect" href="https://www.youtube.com">
+<link rel="preconnect" href="https://www.youtube-nocookie.com">
+<link rel="preconnect" href="https://yt.chocolatemoo53.com">
+<link rel="preconnect" href="https://ntfy.sh">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -16,25 +21,25 @@
 <main>
   <!-- LOBBY -->
   <section id="lobby">
-    <p class="hint">Paste a video link — or type words to search. One field, everything compact.</p>
     <div class="row">
       <input id="mainInput" type="text" inputmode="search" enterkeyhint="go" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"
-             placeholder="Link or search words…" aria-label="Video link or search words">
+             placeholder="Link or search…" aria-label="Video link or search words">
       <button type="button" id="mainGo" class="primary">Go</button>
     </div>
     <div class="row">
       <input id="joinCode" type="text" autocomplete="off" autocapitalize="characters" maxlength="6"
              placeholder="Room code" aria-label="Room code">
-      <button type="button" id="joinBtn">Join room</button>
+      <button type="button" id="joinBtn">Join</button>
       <button type="button" id="rejoinBtn" class="hidden">Rejoin</button>
     </div>
-    <div class="tests" aria-label="Playback tests">
-      <button type="button" data-test="yt">Test video</button>
-      <button type="button" data-test="file">Test file</button>
-      <button type="button" data-test="hls">Test HLS</button>
-      <button type="button" data-test="vimeo">Test embed</button>
-    </div>
-    <p class="hint small">Tests check playback technology on your device: YouTube embed · native mp4 · HLS stream · Vimeo embed.</p>
+    <details class="mini"><summary>Test players</summary>
+      <div class="tests" aria-label="Playback tests">
+        <button type="button" data-test="yt">YouTube</button>
+        <button type="button" data-test="file">MP4</button>
+        <button type="button" data-test="hls">HLS</button>
+        <button type="button" data-test="vimeo">Vimeo</button>
+      </div>
+    </details>
     <div id="lobbyMsg" class="msg" role="status" aria-live="polite"></div>
     <button type="button" id="joinRetry" class="hidden">Retry join</button>
   </section>
@@ -42,12 +47,9 @@
   <!-- ROOM -->
   <section id="room" class="hidden">
     <div class="roombar">
-      <button type="button" id="leaveBtn">← Lobby</button>
-      <div class="codebox">Room <strong id="roomCode">------</strong>
-        <button type="button" id="copyCode" title="Copy room code" aria-label="Copy room code">Copy</button>
-        <button type="button" id="copyLink" title="Copy invite link" aria-label="Copy invite link">Link</button>
-        <button type="button" id="shareBtn" class="primary" title="Share this room" aria-label="Share this room">Share</button>
-      </div>
+      <button type="button" id="leaveBtn" aria-label="Back to lobby">←</button>
+      <button type="button" id="roomCode" class="codebtn" title="Copy room code" aria-label="Copy room code">------</button>
+      <button type="button" id="shareBtn" class="primary" title="Share invite link" aria-label="Share invite link">Share</button>
       <div id="people" title="People in room">1</div>
     </div>
     <div id="netStatus" class="netstatus" role="status" aria-live="polite"></div>
@@ -55,51 +57,62 @@
     <div id="stage">
       <div id="playerBox">
         <div id="ytBox" class="hidden"><div id="ytInner"></div></div>
-        <video id="nativeVideo" class="hidden" controls playsinline preload="metadata" aria-label="Video player"></video>
+        <video id="nativeVideo" class="hidden" controls playsinline preload="auto" aria-label="Video player"></video>
         <iframe id="frame" class="hidden" allowfullscreen
           allow="autoplay; encrypted-media; picture-in-picture; fullscreen; accelerometer; gyroscope"
           referrerpolicy="strict-origin-when-cross-origin" title="Video player"></iframe>
-        <div id="stageEmpty">Paste a link or search below.<br><span>Every hosting plays inside this page where the hosting allows it.</span></div>
+        <div id="stageEmpty">Paste a link or search below.</div>
         <div id="countdown" class="hidden" role="status" aria-live="polite" aria-label="Starting countdown"><div id="countNum">3</div></div>
         <div id="joinPill" class="hidden" role="status"></div>
       </div>
       <div id="nowTitle"></div>
-      <div id="diag">route: — · player: — · frame: — · error: none</div>
       <div id="frameNote" class="msg" role="status"></div>
-      <div class="controls">
-        <button type="button" id="startBtn" class="primary">Start</button>
-        <button type="button" id="pauseBtn">Pause</button>
-        <button type="button" id="syncBtn">Synchronize</button>
-        <button type="button" id="nextSourceBtn" class="hidden">Next source</button>
-        <label class="toggle"><input type="checkbox" id="hostOnly"> Host only</label>
+      <div id="playerAlert" class="playeralert hidden" role="status">
+        <span id="playerAlertText"></span>
+        <button type="button" id="retryBtn">Retry</button>
+        <button type="button" id="alertNextBtn" class="hidden">Next source</button>
       </div>
       <div class="controls">
-        <button type="button" id="adblockBtn" aria-pressed="false">Adblock</button>
-        <button type="button" id="vpnBtn" aria-pressed="false">VPN route</button>
-        <button type="button" id="copyDiag">Copy diag</button>
-        <a id="openOriginal" href="#" target="_blank" rel="noopener" class="btnlink hidden">Original ↗</a>
+        <button type="button" id="startBtn" class="primary">▶ Start</button>
+        <button type="button" id="pauseBtn" class="hidden">❚❚ Pause</button>
+        <button type="button" id="syncBtn">Sync</button>
+        <button type="button" id="nextSourceBtn" class="hidden">Next</button>
+        <details class="more"><summary>More</summary>
+          <div class="morebox">
+            <button type="button" id="adblockBtn" aria-pressed="false" title="Route YouTube via the ad-free mirror">Adblock</button>
+            <button type="button" id="vpnBtn" aria-pressed="false" title="Mirror route only; a page cannot change your device IP">VPN route</button>
+            <button type="button" id="fullscreenBtn">Fullscreen</button>
+            <button type="button" id="findSources" class="hidden">Find sources</button>
+            <a id="openOriginal" href="#" target="_blank" rel="noopener" class="btnlink hidden">Original ↗</a>
+            <label class="toggle"><input type="checkbox" id="hostOnly"> Host only</label>
+            <div id="diag">route: — · player: — · frame: — · error: none</div>
+            <button type="button" id="copyDiag">Copy diag</button>
+          </div>
+        </details>
       </div>
-      <p class="hint small">Adblock routes YouTube via an ad-free mirror. VPN route changes the mirror/host route only — a web page cannot change your device IP; a device VPN is the real fix.</p>
       <div id="sourcesRow"></div>
     </div>
 
     <div class="row">
       <input id="roomInput" type="text" inputmode="search" enterkeyhint="go" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"
-             placeholder="Paste link or search words…" aria-label="Video link or search words">
+             placeholder="Link or search…" aria-label="Video link or search words">
       <button type="button" id="roomGo" class="primary">Go</button>
     </div>
-    <div class="row smallrow">
-      <label class="toggle"><input type="checkbox" id="everywhere" checked> Search everywhere</label>
-      <select id="oneSite" aria-label="Search one site"></select>
-      <button type="button" id="freeFilms">Free films</button>
-      <button type="button" id="findSources" class="hidden">Find sources</button>
-    </div>
+    <details id="searchOptions" class="mini"><summary>Search options</summary>
+      <div class="row smallrow">
+        <label class="toggle"><input type="checkbox" id="everywhere" checked> Everywhere</label>
+        <select id="oneSite" aria-label="Search one site"></select>
+        <button type="button" id="freeFilms">Free films</button>
+      </div>
+    </details>
     <div id="searchMeta" class="hint small" role="status" aria-live="polite"></div>
     <div id="results"></div>
 
-    <h2>Queue</h2>
-    <div id="queue"><p class="hint small">Empty. Add from search results with +Queue.</p></div>
-    <button type="button" id="playNext" class="hidden">Play next</button>
+    <div id="queueWrap" class="hidden">
+      <h2>Queue</h2>
+      <div id="queue"></div>
+      <button type="button" id="playNext" class="hidden">Play next</button>
+    </div>
 
     <h2>Chat</h2>
     <div id="chatLog" role="log" aria-label="Room chat"></div>
@@ -111,7 +124,7 @@
 
   <button type="button" id="libraryToggle" aria-expanded="false" aria-controls="libraryPanel">LIBRARY <span id="libraryCount"></span> <span id="libraryArrow">▸</span></button>
   <div id="libraryPanel" class="hidden">
-    <p class="hint small">Add a whole library, not one video: a playlist URL (.m3u / .m3u8), a site page URL (stream links are extracted if the site lets the browser read it), playlist text, or a playlist file. A master/media .m3u8 is one video and plays as such; an EXTINF playlist becomes the list below. Saved on this device only.</p>
+    <p class="hint small">Playlist URL, text or file. Saved on this device.</p>
     <div class="row">
       <input id="libraryUrl" type="text" inputmode="url" enterkeyhint="go" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"
              placeholder="Playlist or site URL…" aria-label="Playlist or site URL">
@@ -135,10 +148,10 @@
   <button type="button" id="hostingsToggle" aria-expanded="false" aria-controls="hostingsPanel">HOSTINGS (24) <span id="hostingsArrow">▸</span></button>
   <div id="hostingsPanel" class="hidden">
     <div id="hostings" role="list" aria-label="Supported hostings"></div>
-    <p class="hint small">Tap a server: it is checked live and, if a video is staged, the source switches to that server. API servers get a real search check; others get a reachability probe — reachable is not proof the embed plays. Amber: known limit.</p>
+    <p class="hint small">Tap a server to check it and switch source.</p>
     <div id="hostingMsg" class="msg" role="status" aria-live="polite"></div>
     <h2>Add source</h2>
-    <p class="hint small">Your own HLS hosting, like Internet Archive but yours: give it a name and a playlist (.m3u) or catalog/site URL. It becomes a server chip above, saved on this device only. Pressing it loads the catalog, checks it live, and switches the staged video to a confident title match at the room second.</p>
+    <p class="hint small">Name + playlist/catalog URL. Saved on this device.</p>
     <div class="row">
       <input id="customSourceName" type="text" maxlength="40" autocomplete="off" autocapitalize="words"
              placeholder="Source name…" aria-label="Custom source name">
@@ -151,9 +164,8 @@
   </div>
 </main>
 
-<footer>Utube · static site, rooms peer-to-peer with ntfy/MQTT fallback · no account, no tracking in this page</footer>
+<footer>Utube · no account</footer>
 
-<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
-<script src="app.js"></script>
+<script src="app.js" defer></script>
 </body>
 </html>

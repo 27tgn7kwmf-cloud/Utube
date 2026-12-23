@@ -48,8 +48,10 @@ Consequences, honestly:
 
 - The host tab must stay open; if the host leaves, the room ends.
 - Room codes live in the URL hash (`#ABC123`) — share the link or the code.
-- The room bar shows the network state: guests can only join once the host
-  shows "● room online" (Share/Link warn before that). A dropped host
+- The room bar is minimal: back, room code (tap to copy it), one Share
+  button (native share sheet, invite-link copy as fallback), people count.
+  Guests can only join once the host shows "● online" (Share warns before
+  that). A dropped host
   connection reconnects/re-registers the same room id automatically.
 - Joining retries the direct connection up to 5 times over ~30s with a fresh
   connection each time (broker/WebRTC flakiness, host registration appearing
@@ -64,23 +66,34 @@ Consequences, honestly:
 ## Playback
 
 Official embeds first: YouTube via the IFrame API (sync, `playsinline`),
-Vimeo/Dailymotion/Twitch/Rutube/VK/OK.ru/PeerTube/Odysee/Rumble/BitChute/
-Streamable/Archive/TED/Niconico/Bilibili/Youku/Facebook/Instagram/X/Kick/
+Vimeo/Twitch/Rutube/VK/OK.ru/PeerTube/Odysee/Rumble/BitChute/
+Streamable/TED/Niconico/Bilibili/Youku/Facebook/Instagram/X/Kick/
 Wikimedia via their embed players, direct files and HLS in a native player.
-HLS plays natively on iPhone/Safari; browsers without native HLS (desktop
-Chrome/Firefox) get the same player fed by hls.js (pinned 1.7.5, jsDelivr
-with unpkg fallback, loaded only when needed) via MediaSource.
+Internet Archive items resolve to a direct file (metadata API, a
+fast-starting size is preferred) so they sync like native video, with the
+embed as fallback. HLS plays natively on iPhone/Safari; browsers without
+native HLS (desktop Chrome/Firefox) get the same player fed by hls.js
+(pinned 1.7.5, jsDelivr with unpkg fallback, loaded only when needed,
+capped buffer/level for fast start) via MediaSource. Live HLS/IPTV is
+never seeked to the room second; everyone watches the live edge.
 
-Known limits are labelled in the UI: Dailymotion embeds currently answer 403,
-Facebook usually wants login, `.mkv/.avi/.wmv/.flv` do not play in iPhone
-Safari, live streams sync to the live edge.
+Every player has a load watchdog: if nothing loads in ~9s it retries once
+automatically, then shows a plain alert with Retry / Next source instead
+of an endless black box. YouTube API/embed failures fall back to the
+mirror route automatically (labelled, reversible in More). Known limits
+are labelled in the UI: Dailymotion embeds answer 403 and fail fast with
+an explanation, Facebook usually wants login, `.mkv/.avi/.wmv/.flv` do
+not play in iPhone Safari. Secondary controls (Adblock, VPN route,
+Fullscreen, Find sources, Original, Host only, diagnostics) live behind
+one More button; Start/Pause is a single toggling button.
 
 Search uses CORS-friendly public APIs (an Invidious mirror for YouTube,
-PeerTube, Internet Archive, Wikimedia Commons) and says plainly when a
-source does not answer. Internet Archive search is slow, so it gets one
-retry with a longer timeout before being reported unreachable. The Adblock
-button routes YouTube via an ad-free mirror; the VPN-route button changes
-the mirror/host route only — a web page cannot change your device IP.
+PeerTube, Internet Archive, Wikimedia Commons), renders results
+progressively as each source answers (a slow Archive cannot block the
+rest), caches repeats for 5 minutes, and says plainly when a source does
+not answer. The Adblock button routes YouTube via an ad-free mirror; the
+VPN-route button changes the mirror/host route only — a web page cannot
+change your device IP.
 
 The 24 hostings hide behind a collapsible `// HOSTINGS (24)` list. Pressing
 a server checks it live (real API search for YouTube/PeerTube/Archive/
