@@ -85,7 +85,12 @@ are labelled in the UI: Dailymotion embeds answer 403 and fail fast with
 an explanation, Facebook usually wants login, `.mkv/.avi/.wmv/.flv` do
 not play in iPhone Safari. Secondary controls (Adblock, VPN route,
 Fullscreen, Find sources, Original, Host only, diagnostics) live behind
-one More button; Start/Pause is a single toggling button.
+one More button; Start/Pause is a single toggling button, with −10/+10
+seek buttons beside it. Guests can play/pause/seek/queue (buttons, or
+seeking inside the YouTube/native player itself, which becomes the room
+seek) unless the host turns on Host only — then guest controls disable
+and an in-player seek is pulled back to the room second. Sync stays
+available to guests either way: it only fixes their own player.
 
 Search uses CORS-friendly public APIs (an Invidious mirror for YouTube,
 PeerTube, Internet Archive, Wikimedia Commons), renders results

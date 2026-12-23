@@ -75,6 +75,8 @@
       <div class="controls">
         <button type="button" id="startBtn" class="primary">▶ Start</button>
         <button type="button" id="pauseBtn" class="hidden">❚❚ Pause</button>
+        <button type="button" id="seekBackBtn" title="Back 10 seconds (guests too, unless Host only)">−10</button>
+        <button type="button" id="seekFwdBtn" title="Forward 10 seconds (guests too, unless Host only)">+10</button>
         <button type="button" id="syncBtn">Sync</button>
         <button type="button" id="nextSourceBtn" class="hidden">Next</button>
         <details class="more"><summary>More</summary>
@@ -84,7 +86,7 @@
             <button type="button" id="fullscreenBtn">Fullscreen</button>
             <button type="button" id="findSources" class="hidden">Find sources</button>
             <a id="openOriginal" href="#" target="_blank" rel="noopener" class="btnlink hidden">Original ↗</a>
-            <label class="toggle"><input type="checkbox" id="hostOnly"> Host only</label>
+            <label class="toggle" title="On: only host can play/pause/seek/queue. Off: guests can too."><input type="checkbox" id="hostOnly"> Host only</label>
             <div id="diag">route: — · player: — · frame: — · error: none</div>
             <button type="button" id="copyDiag">Copy diag</button>
           </div>

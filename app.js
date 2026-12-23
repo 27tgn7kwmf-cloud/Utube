@@ -495,6 +495,7 @@ let playerLoadKey = "", playerLoadLabel = "Player", playerLoaded = false, player
 let playerCheckTimer = 0, playerStallTimer = 0, playerNonce = 0, frameLoadedSrc = "";
 let ytFallbackFor = "", nativeRecoveries = 0, stageSeq = 0, archiveUpgradingFor = "";
 let playGestureNeeded = false, lastPlayerIdentity = "", resultsPressed = false;
+let guestSample = null; // {cur,at,id} detects a guest seeking inside the player itself
 const sameVideo = (a, b) => !!a && !!b && a.hosting === b.hosting && String(a.id) === String(b.id);
 function cleanVideo(v) { // strip search-only fields before state broadcast
   if (!v) return v;
@@ -1273,7 +1274,6 @@ function applyAction(a, fromHost, fromName) {
       break; }
     case "start":
       if (!S.video) break;
-      pillUntil = now + 8000;
       S.anchorPos = roomPos(now); S.countdownEnd = now + 3000; S.anchorAt = S.countdownEnd; S.playing = true;
       break;
     case "pause":
@@ -1416,10 +1416,12 @@ function disarmPlayerWatchdog() {
   playerLoadKey = ""; playerLoaded = false;
   clearTimeout(playerCheckTimer); clearTimeout(playerStallTimer);
 }
-function armStallWatch(label) {
+function armStallWatch(label, stillStuck) {
   clearTimeout(playerStallTimer);
   playerStallTimer = setTimeout(() => {
-    if (S && S.playing) showPlayerAlert(label + " is buffering for a long time. Retry or switch source.");
+    if (!S || !S.playing) return;
+    if (stillStuck && !stillStuck()) return; // recovered meanwhile: no false alert
+    showPlayerAlert(label + " is buffering for a long time. Retry, switch source, or open Original from More.");
   }, 9000);
 }
 function retryPlayer(auto) {
@@ -1578,7 +1580,7 @@ function applyPlayer(force) {
               setDiag({player:{ "-1":"unstarted",0:"ended",1:"playing",2:"paused",3:"buffering",5:"cued"}[e.data] || e.data,
                 ...(e.data === 1 || e.data === 3 || e.data === 5 ? {frame:"loaded"} : {})});
               if (e.data === 1 || e.data === 2 || e.data === 5) markPlayerLoaded("yt:" + S.video.id);
-              if (e.data === 3) armStallWatch("YouTube");
+              if (e.data === 3) armStallWatch("YouTube", () => { try { return ytPlayer.getPlayerState() === 3; } catch { return false; } });
               // real title straight from the player if ours is still generic
               try { const t = e.target.getVideoData && e.target.getVideoData().title;
                 const cur = S && S.video;
@@ -1691,8 +1693,10 @@ function applyPlayer(force) {
           : "Stream failed to load. Retry or switch source.");
       } };
     el.oncanplay = () => { if (el.dataset.src === src) markPlayerLoaded("native:" + src); };
-    el.onwaiting = () => armStallWatch(v.sourceName || "Stream");
-    el.onstalled = () => armStallWatch(v.sourceName || "Stream");
+    const stuck = () => el.dataset.src === src && (el.paused || el.readyState < 3);
+    el.onwaiting = () => armStallWatch(v.sourceName || "Stream", stuck);
+    el.onstalled = () => armStallWatch(v.sourceName || "Stream", stuck);
+    el.onplaying = () => { clearTimeout(playerStallTimer); hidePlayerAlert(); };
     el.onplay = () => { playGestureNeeded = false; setDiag({player:"playing"});
       if (el.dataset.src === src) markPlayerLoaded("native:" + src); };
     el.onpause = () => setDiag({player:"paused"});
@@ -1706,7 +1710,9 @@ function applyPlayer(force) {
     showPlayerAlert("Dailymotion blocks embeds here. Use Next source, Find sources in More, or Original.", false);
     return;
   }
-  let src = embedUrl(v, {start:pos, parent:location.hostname, mirror:ytUsesMirror(v),
+  const embedStart = Math.max(0, Math.floor(pos +
+    (S.playing ? Math.max(0, (S.countdownEnd - Date.now()) / 1000) + 2 : 0)));
+  let src = embedUrl(v, {start:embedStart, parent:location.hostname, mirror:ytUsesMirror(v),
     autoplay: S.playing && Date.now() >= S.countdownEnd});
   if (!src) { disarmPlayerWatchdog(); showOnly("stageEmpty");
     $("stageEmpty").textContent = "This link cannot be embedded directly.";
@@ -1818,9 +1824,22 @@ function syncLocalPlayer() {
   }
   if (me.host) return;
 
+  // A guest seeking inside the player itself: a jump the clock cannot explain.
+  // Host only OFF -> that seek becomes the room seek. ON -> drift correction
+  // below yanks the guest back, which is what makes the checkbox mean something.
+  const guestSeekedTo = cur => {
+    if (me.host || !S.video) return null;
+    const prev = guestSample;
+    guestSample = {cur, at:now, id:S.video.hosting + ":" + S.video.id};
+    if (!prev || prev.id !== guestSample.id || S.hostOnly || inCountdown) return null;
+    const expected = prev.cur + (shouldPlay ? (now - prev.at) / 1000 : 0);
+    return Math.abs(cur - expected) > 4 && Math.abs(cur - pos) > 4 ? cur : null;
+  };
   if (ytActive) {
     try {
       const cur = ytPlayer.getCurrentTime();
+      const seekTo = ytPlayer.getPlayerState() === 1 ? guestSeekedTo(cur) : null;
+      if (seekTo !== null) { sendAction({type:"seek", pos:seekTo}); return; }
       const dur = ytPlayer.getDuration() || 0;
       const liveYt = dur > 0 && dur - cur < 180 && cur - pos > 180;
       if (shouldPlay) {
@@ -1835,6 +1854,8 @@ function syncLocalPlayer() {
   if (nativeActive) {
     const el = $("nativeVideo");
     if (el.readyState >= 1) {
+      const seekTo = !el.paused && isFinite(el.duration) ? guestSeekedTo(el.currentTime) : null;
+      if (seekTo !== null) { sendAction({type:"seek", pos:seekTo}); return; }
       if (shouldPlay) {
         if (isFinite(el.duration) && Math.abs(el.currentTime - pos) > 2.5 && now - lastSeekAt > 3000) {
           lastSeekAt = now; el.currentTime = pos;
@@ -1906,7 +1927,10 @@ function renderAll() {
   if ($("roomCode").textContent !== S.code) $("roomCode").textContent = S.code;
   if (document.activeElement !== $("hostOnly")) $("hostOnly").checked = !!S.hostOnly;
   $("hostOnly").disabled = !me.host;
-  ["startBtn","pauseBtn","syncBtn"].forEach(id => $(id).disabled = !S.video);
+  const locked = S.hostOnly && !me.host;
+  ["startBtn","pauseBtn","seekBackBtn","seekFwdBtn","nextSourceBtn"].forEach(id =>
+    $(id).disabled = !S.video || locked);
+  $("syncBtn").disabled = !S.video; // Sync only fixes your own player: always allowed
   $("startBtn").classList.toggle("hidden", !!S.playing);
   $("pauseBtn").classList.toggle("hidden", !S.playing);
   const startLabel = S.anchorPos > 1 ? "▶ Resume" : "▶ Start";
@@ -2074,7 +2098,7 @@ async function resolveArchiveVideo(v) {
       out = {...v, hosting:"file", kind:"file", id:url,
              url:"https://archive.org/details/" + v.id,
              title:(d.metadata && d.metadata.title) || v.title,
-             sourceName:"Internet Archive"};
+             sourceName:"Archive file"};
       ok = true;
     }
   } catch { /* embed fallback stays */ }
@@ -2084,10 +2108,14 @@ async function resolveArchiveVideo(v) {
 function stageWithSources(v, autoplay, sources) {
   stageSeq++; // any new staging invalidates older async work
   sources = sources || [v, ...(v.alsoOn || [])];
-  if (autoplay) { primeYouTube(v); // synchronous, inside the click gesture
+  const playable = v.hosting !== "dailymotion" &&
+    (v.hosting === "youtube" || v.hosting === "file" || v.hosting === "wikimedia" ||
+     !!embedUrl(v, {parent:location.hostname}));
+  if (autoplay && playable) { primeYouTube(v); // synchronous, inside the click gesture
     if (!roomReady) pendingStart = {video:v, sources}; }
   sendAction({type:"stage", video:v, sources});
-  if (autoplay) sendAction({type:"start"});
+  if (autoplay && playable) sendAction({type:"start"});
+  else if (autoplay) note("Staged paused — this hosting blocks in-page playback. Use Find sources / Hostings for another copy.");
 }
 
 /* ---------- input handling ---------- */
@@ -2764,7 +2792,12 @@ function init() {
     const t = e.target.closest && e.target.closest("button,input,select,a,label");
     if (t) setDiag({tap: t.id || t.tagName.toLowerCase()});
   }, {capture:true, passive:true});
-  $("startBtn").onclick = () => { if (S && S.video) primeYouTube(S.video); sendAction({type:"start"}); };
+  $("startBtn").onclick = () => { if (!S || !S.video || S.playing) return;
+    primeYouTube(S.video); sendAction({type:"start"}); };
+  const seekBy = d => { if (!S || !S.video) return;
+    sendAction({type:"seek", pos:Math.max(0, roomPos(Date.now()) + d)}); };
+  $("seekBackBtn").onclick = () => seekBy(-10);
+  $("seekFwdBtn").onclick = () => seekBy(10);
   $("pauseBtn").onclick = () => {
     // stop the local player in the same tap; room state follows via host
     lastPauseAt = Date.now(); ytForcePlayUntil = 0; ytPrimed = false; ytPendingPrime = null;
