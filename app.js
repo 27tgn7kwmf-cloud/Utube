@@ -1,7 +1,8 @@
 "use strict";
 /* Utube — static watch-together aggregator.
    Frontend: static (private repo, deploy anywhere). Rooms: PeerJS public broker (WebRTC data channels)
-   with an MQTT-over-WSS fallback transport on public brokers when WebRTC cannot connect (NAT/firewall);
+   with ntfy (EventSource subscribe + /api/publish relay) and MQTT-over-WSS fallback transports
+   when WebRTC cannot connect (NAT/firewall);
    host is authoritative either way. No server of ours, no account, no secrets in this file. */
 
 const MIRROR = "yt.chocolatemoo53.com"; // verified ad-free YouTube mirror (2026-12-21)
@@ -425,11 +426,29 @@ function createActionDeduper(limit) {
 const mqttStateFresh = (msg, now) =>
   !!(msg && msg.ts && Math.abs((now || Date.now()) - msg.ts) < 20000);
 
+/* ntfy transport (pure parts): subscribe via EventSource (allowed cross-site),
+   publish via our own /api/publish relay (ntfy blocks browser publishing).
+   Topics mirror the MQTT shape; messages carry a kind field. */
+const ntfyTopics = code => {
+  const base = "utube-room-" + String(code || "").trim().toUpperCase();
+  return {state: base + "-state", action: base + "-action", hello: base + "-hello"};
+};
+/* ntfy SSE envelope: {event:"message", message:"<our JSON string>", ...}.
+   open/keepalive events and anything unparsable -> null. */
+function parseNtfyEnvelope(data) {
+  try {
+    const env = typeof data === "string" ? JSON.parse(data) : data;
+    if (!env || env.event !== "message" || typeof env.message !== "string") return null;
+    const msg = JSON.parse(env.message);
+    return msg && typeof msg === "object" ? msg : null;
+  } catch { return null; }
+}
+
 if (typeof module !== "undefined") module.exports = {parseLink, embedUrl, extractUrl, HOSTINGS, parsePlaylist, extractStreamLinks,
   coreTitle, titleMatchScore, customSourceId, normalizeCustomSource, sanitizeCustomSources,
   bestTitleMatch, customEntryVideo, JOIN_ATTEMPTS, JOIN_ATTEMPT_MS, JOIN_DEADLINE_MS,
   joinRetryDelay, joinNextDelay, MQTT_BROKERS, mqttTopics, makeActionId,
-  createActionDeduper, mqttStateFresh};
+  createActionDeduper, mqttStateFresh, ntfyTopics, parseNtfyEnvelope};
 
 /* ---------- app (browser only) ---------- */
 if (typeof document !== "undefined") {
@@ -449,10 +468,12 @@ let S = null;            // {code, video, sources[], queue[], chat[], playing, a
 let me = {host:false, name:"guest-" + Math.random().toString(36).slice(2,6),
           id: Math.random().toString(36).slice(2,10)};
 let peer = null, conns = [], hostConn = null, peopleCount = 1;
-let transport = null;      // guest: "peer" | "mqtt" once joined; host: null (serves both)
+let transport = null;      // guest: "peer" | "ntfy" | "mqtt" once joined; host: null (serves all)
 let mqttCtl = null, mqttCode = ""; // active MQTT controller + its room code
 let mqttGuests = new Map();        // host: clientId -> {name, at} from hello heartbeats
-let hostNet = {peer:"connecting", mqtt:"connecting"}; // host transports, for honest status
+let ntfyCtl = null;                // {es, code, open} active ntfy EventSource
+let ntfyGuests = new Map();        // host: clientId -> {name, at} from hello heartbeats
+let hostNet = {peer:"connecting", mqtt:"connecting", ntfy:"connecting"}; // host transports
 let actionSeq = 0;
 const seenActions = createActionDeduper(500);
 let route = {adblock:false, vpn:false};
@@ -515,9 +536,11 @@ function broadcast() {
   const msg = {type:"state", state:S, people:peopleCount};
   conns.forEach(c => { try { c.send(msg); } catch {} });
   mqttPublishState(); // retained, throttled; no-op when MQTT is down
+  ntfyPublishState(); // via /api/publish relay, throttled; no-op when ntfy is down
 }
-function recountPeople() { // host: self + direct guests + MQTT guests (approx.)
-  peopleCount = 1 + conns.filter(c => c.open).length + mqttGuests.size;
+function recountPeople() { // host: self + direct + fallback guests (union by id)
+  const ids = new Set([...mqttGuests.keys(), ...ntfyGuests.keys()]);
+  peopleCount = 1 + conns.filter(c => c.open).length + ids.size;
   renderPeople();
 }
 function receiveGuestAction(action, from, id) { // host entry point, both transports
@@ -530,11 +553,17 @@ function sendAction(action) {
     note("Host only room — only the host can control playback."); return;
   }
   const id = makeActionId(me.id, ++actionSeq);
-  if (transport === "mqtt" && mqttCtl && mqttCtl.connected()) {
+  if (transport === "ntfy" && ntfyCtl) {
+    ntfyPublish(ntfyTopics(ntfyCtl.code).action,
+      {kind:"action", id, action, from:me.name, fromId:me.id});
+  } else if (transport === "mqtt" && mqttCtl && mqttCtl.connected()) {
     mqttCtl.publish(mqttTopics(mqttCode).action,
       JSON.stringify({id, action, from:me.name}), {qos:1});
   } else if (hostConn && hostConn.open) {
     hostConn.send({type:"action", id, action, from:me.name});
+  } else if (ntfyCtl && ntfyCtl.open) {
+    ntfyPublish(ntfyTopics(ntfyCtl.code).action,
+      {kind:"action", id, action, from:me.name, fromId:me.id});
   } else if (mqttCtl && mqttCtl.connected()) {
     mqttCtl.publish(mqttTopics(mqttCode).action,
       JSON.stringify({id, action, from:me.name}), {qos:1});
@@ -688,13 +717,13 @@ function mqttPublishState(force) {
     {type:"state", state:S, people:peopleCount, hostId:me.id, ts:now}),
     {qos:1, retain:true});
 }
-function renderHostNet() { // honest combined status: ready if either transport is
+function renderHostNet() { // honest combined status: ready if any transport is
   if (!me.host) return;
-  if (hostNet.peer === "ready" || hostNet.mqtt === "ready")
-    setNetStatus("ready", "● room online — guests can join" +
-      (hostNet.peer !== "ready" ? " (via MQTT fallback)"
-        : hostNet.mqtt === "ready" ? " (direct + MQTT fallback)" : " (direct)"));
-  else if (hostNet.peer === "error" && hostNet.mqtt === "error")
+  const ready = ["peer","ntfy","mqtt"].filter(k => hostNet[k] === "ready");
+  if (ready.length)
+    setNetStatus("ready", "● room online — guests can join (" +
+      ready.map(k => k === "peer" ? "direct" : k).join(" + ") + ")");
+  else if (hostNet.peer === "error" && hostNet.mqtt === "error" && hostNet.ntfy === "error")
     setNetStatus("error", "● room offline — guests cannot join; local playback still works");
   else setNetStatus("connecting", "● connecting to room network… guests cannot join yet");
 }
@@ -738,24 +767,112 @@ function startHostMqtt(code, gen) {
     }
   });
 }
+/* ---------- ntfy transport ----------
+   Primary fallback: subscribe with EventSource (ntfy allows cross-site
+   subscribing), publish through our Vercel relay /api/publish (ntfy blocks
+   cross-site browser publishing). Plain HTTPS both ways — no NAT, no
+   WebSocket ports, works where PeerJS and MQTT brokers do not. */
+let ntfyPubAt = 0, ntfyPubTimer = null, ntfyHostHeartbeat = null, ntfyGuestHeartbeat = null;
+function ntfyPublish(topic, obj) { // -> Promise<boolean>
+  return fetch("/api/publish", {method:"POST", keepalive:true,
+    headers:{"Content-Type":"application/json"},
+    body: JSON.stringify({topic, message: JSON.stringify(obj)})})
+    .then(r => r.ok).catch(() => false);
+}
+function ntfySubscribe(topics, gen, onMsg, onOpen, onErr) {
+  let es;
+  try { es = new EventSource("https://ntfy.sh/" + topics.join(",") + "/sse"); }
+  catch { if (onErr) onErr(); return null; }
+  es.onopen = () => { if (gen === netGen && onOpen) onOpen(); };
+  es.onmessage = e => {
+    if (gen !== netGen) return;
+    const msg = parseNtfyEnvelope(e.data);
+    if (msg) onMsg(msg);
+  };
+  es.onerror = () => { if (gen === netGen && onErr) onErr(); }; // EventSource auto-reconnects
+  return es;
+}
+function stopNtfy() {
+  clearInterval(ntfyHostHeartbeat); clearInterval(ntfyGuestHeartbeat);
+  clearTimeout(ntfyPubTimer); ntfyPubTimer = null;
+  if (ntfyCtl) { try { ntfyCtl.es.close(); } catch {} ntfyCtl = null; }
+}
+function guestNtfyBye() {
+  if (ntfyCtl) ntfyPublish(ntfyTopics(ntfyCtl.code).hello,
+    {kind:"hello", id:me.id, bye:true});
+  stopNtfy();
+}
+function ntfyPublishState(force) { // host state, throttled like MQTT's
+  if (!me.host || !S || !ntfyCtl || ntfyCtl.code !== S.code) return;
+  const now = Date.now();
+  if (!force && now - ntfyPubAt < 250) {
+    if (!ntfyPubTimer) ntfyPubTimer = setTimeout(() => {
+      ntfyPubTimer = null; ntfyPublishState(true);
+    }, 250 - (now - ntfyPubAt));
+    return;
+  }
+  ntfyPubAt = now;
+  let state = S;
+  if (JSON.stringify(S).length > 18000) // relay caps messages at 20000 chars
+    state = {...S, chat:(S.chat || []).slice(-20), queue:(S.queue || []).slice(0, 20)};
+  ntfyPublish(ntfyTopics(S.code).state,
+    {kind:"state", state, people:peopleCount, hostId:me.id, ts:now})
+    .then(ok => {
+      if (!me.host || !S) return;
+      const was = hostNet.ntfy;
+      hostNet.ntfy = ok ? "ready" : "error";
+      if (was !== hostNet.ntfy) renderHostNet();
+    });
+}
+function startHostNtfy(code, gen) {
+  const topics = ntfyTopics(code);
+  const ctl = {es:null, code, open:false};
+  ntfyCtl = ctl;
+  ctl.es = ntfySubscribe([topics.action, topics.hello], gen, msg => {
+    if (!me.host || msg.fromId === me.id || msg.id === me.id) return;
+    if (msg.kind === "action") receiveGuestAction(msg.action, msg.from, msg.id);
+    else if (msg.kind === "hello" && msg.id) {
+      if (msg.bye) { if (ntfyGuests.delete(msg.id)) { recountPeople(); broadcast(); } }
+      else {
+        const isNew = !ntfyGuests.has(msg.id);
+        ntfyGuests.set(msg.id, {name:String(msg.name || "guest").slice(0, 40), at:Date.now()});
+        if (isNew) recountPeople();
+        ntfyPublishState(true); // answer hello with current state at once
+        if (isNew) broadcast();
+      }
+    }
+  }, () => { ctl.open = true; ntfyPublishState(true); },
+     () => { ctl.open = false; if (hostNet.ntfy === "ready") { hostNet.ntfy = "connecting"; renderHostNet(); } });
+  if (!ctl.es) { hostNet.ntfy = "error"; renderHostNet(); return; }
+  clearInterval(ntfyHostHeartbeat);
+  ntfyHostHeartbeat = setInterval(() => { // fresh state ts + presence expiry
+    if (gen !== netGen || !me.host) { clearInterval(ntfyHostHeartbeat); return; }
+    const cutoff = Date.now() - 12000;
+    let changed = false;
+    ntfyGuests.forEach((g, id) => { if (g.at < cutoff) { ntfyGuests.delete(id); changed = true; } });
+    if (changed) { recountPeople(); broadcast(); }
+    ntfyPublishState(true);
+  }, 5000);
+}
 function createRoom(code, then) {
   const explicit = !!code;
   code = code || makeCode();
   const gen = ++netGen; clearJoinTimers();
-  stopMqtt(me.host); clearInterval(mqttHeartbeat); // old room (code collision/recreate)
-  me.host = true; transport = null; mqttGuests.clear();
+  stopMqtt(me.host); clearInterval(mqttHeartbeat); stopNtfy(); // old room
+  me.host = true; transport = null; mqttGuests.clear(); ntfyGuests.clear();
   S = freshState(code); conns = []; hostConn = null; peopleCount = 1;
-  hostNet = {peer:"connecting", mqtt:"connecting"};
+  hostNet = {peer:"connecting", mqtt:"connecting", ntfy:"connecting"};
   enterRoomUI();
   renderHostNet();
-  startHostMqtt(code, gen); // fallback transport alongside PeerJS
+  startHostNtfy(code, gen); // primary fallback alongside PeerJS
+  startHostMqtt(code, gen); // second fallback
   let thenDone = false;
   const finish = () => { if (!thenDone) { thenDone = true; then && then(); } };
   loadPeer(ok => {
     if (gen !== netGen) return;
     if (!ok) { hostNet.peer = "error"; renderHostNet();
-      if (hostNet.mqtt !== "ready")
-        note("PeerJS failed to load — guests can still join via the MQTT fallback.");
+      if (hostNet.ntfy !== "ready" && hostNet.mqtt !== "ready")
+        note("PeerJS failed to load — guests can still join via the ntfy/MQTT fallbacks.");
       finish(); return; }
     let regAttempt = 0, everOpen = false, reregisterPending = false;
     const register = () => {
@@ -825,7 +942,7 @@ function createRoom(code, then) {
       reregisterPending = true;
       if (regAttempt >= 6) {
         hostNet.peer = "error"; renderHostNet();
-        if (hostNet.mqtt !== "ready")
+        if (hostNet.ntfy !== "ready" && hostNet.mqtt !== "ready")
           note("Room network: " + why + " — guests cannot join, local playback still works.");
         finish(); return;
       }
@@ -848,7 +965,7 @@ function joinRoom(code, opts) {
   if (!/^[A-Z0-9]{4,8}$/.test(code)) { lobbyMsg("Room code looks wrong."); return; }
   const rejoin = !!(opts && opts.rejoin && S && S.code === code);
   const gen = ++netGen; clearJoinTimers();
-  if (me.host) stopMqtt(true); else guestMqttBye();
+  if (me.host) { stopMqtt(true); stopNtfy(); } else { guestMqttBye(); guestNtfyBye(); }
   clearInterval(mqttHeartbeat);
   me.host = false; transport = null; lastJoinCode = code;
   if (!rejoin) { S = null; peopleCount = 1; }
@@ -859,30 +976,33 @@ function joinRoom(code, opts) {
   status("Joining room " + code + "…");
   const startedAt = Date.now();
   let joined = false, peerExhausted = false, mqttExhausted = false, mqttStarted = false;
+  let ntfyExhausted = false, sawStaleNtfy = false;
   let brokerWaitTimer = null, sawStaleState = false, lastStateAt = 0, brokerWaits = 0;
   const succeed = (d, via) => {
     if (gen !== netGen || joined) return;
     joined = true; transport = via; lastStateAt = Date.now();
     clearJoinTimers(); clearTimeout(brokerWaitTimer);
-    if (via === "peer") { guestMqttBye(); }        // direct won: drop fallback
-    else { try { peer && peer.destroy(); } catch {} peer = null; hostConn = null; }
+    if (via !== "mqtt") guestMqttBye();            // drop losing fallbacks
+    if (via !== "ntfy") guestNtfyBye();
+    if (via !== "peer") { try { peer && peer.destroy(); } catch {} peer = null; hostConn = null; }
     lobbyMsg(""); $("joinRetry").classList.add("hidden");
     const first = !S;
     S = d.state; peopleCount = d.people || 1;
     if (first && S.playing) pillUntil = Date.now() + 10000;
     if (first) enterRoomUI();
     setNetStatus("ready", "● connected to host" +
-      (via === "mqtt" ? " (MQTT fallback — direct connection blocked)" : " (direct)"));
+      (via === "mqtt" ? " (MQTT fallback — direct connection blocked)"
+        : via === "ntfy" ? " (ntfy fallback — direct connection blocked)" : " (direct)"));
     note(""); renderAll();
   };
   const giveUp = why => {
     if (gen !== netGen || joined) return;
     clearJoinTimers(); clearTimeout(brokerWaitTimer); clearInterval(mqttHeartbeat);
-    guestMqttBye();
+    guestMqttBye(); guestNtfyBye();
     try { peer && peer.destroy(); } catch {} peer = null; hostConn = null;
     const secs = Math.round((Date.now() - startedAt) / 1000);
     const msg = "Could not join room " + code + " after " + secs + "s (" + why + "). " +
-      "Tried direct connection (" + JOIN_ATTEMPTS + " attempts) and the MQTT fallback. " +
+      "Tried direct connection (" + JOIN_ATTEMPTS + " attempts), the ntfy fallback and the MQTT fallback. " +
       "Host may be offline or the code may be wrong. Ask the host to keep the room open " +
       "until it shows “room online”, then retry.";
     if (rejoin) { setNetStatus("error", "● disconnected from host — could not rejoin room " + code);
@@ -890,8 +1010,53 @@ function joinRoom(code, opts) {
     else lobbyMsg(msg);
     $("joinRetry").classList.remove("hidden");
   };
-  const maybeGiveUp = why => { if (peerExhausted && mqttExhausted) giveUp(why); };
-  joinTimer(() => giveUp("timed out"), 65000); // overall cap, both transports
+  const maybeGiveUp = why => { if (peerExhausted && mqttExhausted && ntfyExhausted) giveUp(why); };
+  joinTimer(() => giveUp("timed out"), 65000); // overall cap, all transports
+  /* ntfy fallback: starts immediately, in parallel with PeerJS — plain HTTPS
+     subscribe + relay publish, so it usually wins where WebRTC cannot. */
+  const startGuestNtfy = () => {
+    if (gen !== netGen || joined) return;
+    const topics = ntfyTopics(code);
+    const ctl = {es:null, code, open:false};
+    ntfyCtl = ctl;
+    const hello = () => ntfyPublish(topics.hello,
+      {kind:"hello", id:me.id, name:me.name, ts:Date.now()});
+    ctl.es = ntfySubscribe([topics.state], gen, msg => {
+      if (msg.kind !== "state" || !msg.state || msg.state.code !== code) return;
+      if (msg.hostId === me.id) return;
+      if (!joined) {
+        if (!mqttStateFresh(msg) && !sawStaleNtfy) {
+          sawStaleNtfy = true; hello(); // confirm host is live, not a cached state
+          status("Joining room " + code + "… found room via ntfy, confirming host is live…");
+          return;
+        }
+        succeed(msg, "ntfy");
+      } else if (transport === "ntfy") {
+        lastStateAt = Date.now();
+        S = msg.state; peopleCount = msg.people || 1; renderAll();
+      }
+    }, () => {
+      ctl.open = true; hello();
+      clearInterval(ntfyGuestHeartbeat);
+      ntfyGuestHeartbeat = setInterval(() => {
+        if (gen !== netGen) { clearInterval(ntfyGuestHeartbeat); return; }
+        hello(); // presence for the host's people count
+        if (joined && transport === "ntfy" && Date.now() - lastStateAt > 25000) {
+          clearInterval(ntfyGuestHeartbeat);
+          setNetStatus("error", "● host disconnected — rejoining…");
+          note("Host disconnected. Your player keeps its position; rejoining room " + code + "…");
+          joinRoom(code, {rejoin:true});
+        }
+      }, 5000);
+      if (joined && transport === "ntfy")
+        setNetStatus("ready", "● connected to host (ntfy fallback — direct connection blocked)");
+    }, () => { ctl.open = false; });
+    if (!ctl.es) { ntfyExhausted = true; maybeGiveUp("ntfy unavailable"); return; }
+    joinTimer(() => { // no host state via ntfy in 40s: this path is exhausted
+      if (gen === netGen && !joined) { ntfyExhausted = true; maybeGiveUp("host not found via ntfy"); }
+    }, 40000);
+  };
+  startGuestNtfy();
   /* MQTT fallback: starts if PeerJS has not joined within ~7s (or at once if
      PeerJS cannot even load). Cycles brokers until the host's state appears —
      the host sits on the first broker it could reach, so cycling finds it. */
@@ -983,7 +1148,7 @@ function joinRoom(code, opts) {
           peerExhausted = true;
           if (!mqttExhausted)
             status("Joining room " + code + "… direct connection failed (" + why +
-              "), waiting on MQTT fallback…");
+              "), waiting on ntfy/MQTT fallback…");
           maybeGiveUp(why); return;
         }
         const delay = joinNextDelay(attemptNo, Date.now() - startedAt);
@@ -1047,8 +1212,8 @@ function guestMqttBye() { // guest leaving MQTT: tell host, then disconnect
 function leaveRoom() {
   netGen++; clearJoinTimers(); // cancel join retries / host re-register callbacks
   clearInterval(mqttHeartbeat);
-  if (me.host) stopMqtt(true); else guestMqttBye(); // host clears retained state
-  transport = null; mqttGuests.clear();
+  if (me.host) { stopMqtt(true); stopNtfy(); } else { guestMqttBye(); guestNtfyBye(); }
+  transport = null; mqttGuests.clear(); ntfyGuests.clear();
   try { peer && peer.destroy(); } catch {}
   peer = null; conns = []; hostConn = null;
   stopAllPlayers();

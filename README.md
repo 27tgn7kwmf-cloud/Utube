@@ -8,29 +8,39 @@ code, everyone watches in sync. Black/white/hairlines/one red, iPhone-friendly.
 The site is a plain static build with no build step. It is deployed at
 **https://utube-rho.vercel.app** (Vercel project `utube`). Vercel is not
 linked to this private repo (no GitHub login connection), so deploys are
-manual file deploys of the same five files; pushes alone do not redeploy.
+manual file deploys of the same files (including `api/publish.js`);
+pushes alone do not redeploy.
 
 ## Files
 
 - `index.html` — page structure
 - `style.css` — all styling
-- `app.js` — link parser, players, PeerJS + MQTT-fallback rooms, search (no secrets, no keys)
+- `app.js` — link parser, players, PeerJS + ntfy/MQTT-fallback rooms, search (no secrets, no keys)
+- `api/publish.js` — Vercel serverless relay that publishes room messages to ntfy.sh
+  (browsers may subscribe to ntfy cross-site but may not publish; topic shape is
+  strictly limited to `utube-room-CODE-(state|action|hello)`, no secrets)
 - `vercel.json` — static deploy config for Vercel (headers, clean URLs, no-cache for app files)
 
 ## How rooms work without a server
 
 Rooms run peer-to-peer over WebRTC data channels via the public PeerJS broker.
 When WebRTC cannot connect (NAT/firewall — the guest retries and never joins),
-an MQTT-over-WSS fallback transport on public brokers
+two fallback transports carry the same state/action messages. The primary one
+is ntfy: browsers subscribe via EventSource to `ntfy.sh/utube-room-CODE-state`
+(guest) / `-action` + `-hello` (host), and publish through this site's own
+`/api/publish` relay, because ntfy blocks cross-site browser publishing.
+Plain HTTPS both ways, so no NAT or WebSocket ports are involved; the guest
+starts it immediately, in parallel with the direct connection. Behind that, an
+MQTT-over-WSS fallback on public brokers
 (`broker.emqx.io`, `test.mosquitto.org`, `broker.hivemq.com`, tried in order)
 carries the same state/action messages over plain outbound WebSocket: the host
 publishes retained state on `utube-room-CODE/state`, guests publish actions and
 hello heartbeats on `.../action` and `.../hello` (some public brokers do not
 honour retained messages, so the host also answers every hello with state and
 republishes it as a 5s heartbeat — joining does not depend on retained). The
-host serves both
-transports at once; a guest tries direct first and starts the fallback after
-~7s. Room status says which transport is live. Anyone who knows the room code
+host serves all
+transports at once; a guest tries direct and ntfy in parallel and starts MQTT
+after ~7s. Room status says which transports are live. Anyone who knows the room code
 can read/write its topics — the same trust model as the PeerJS room id, and
 there are no credentials. The room host is authoritative either way:
 play/pause/seek/queue/chat state is broadcast from the host's browser.
@@ -45,9 +55,10 @@ Consequences, honestly:
   connection each time (broker/WebRTC flakiness, host registration appearing
   late), shows "Joining room CODE… attempt n/5", and in parallel from ~7s
   cycles the MQTT fallback brokers until the host's state appears. It gives
-  up with a Retry button only when both transports are exhausted. A guest
+  up with a Retry button only when all transports are exhausted. A guest
   whose host drops re-joins automatically the same way.
-- No accounts, no database, nothing stored server-side by this app.
+- No accounts, no database; the only server-side piece is the stateless
+  `/api/publish` ntfy relay (validates topic/message, stores nothing).
 
 ## Playback
 
