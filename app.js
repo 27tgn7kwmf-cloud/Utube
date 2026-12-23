@@ -3,7 +3,8 @@
    Frontend: static (private repo, deploy anywhere). Rooms: PeerJS public broker (WebRTC data channels)
    with ntfy (EventSource subscribe + /api/publish relay) and MQTT-over-WSS fallback transports
    when WebRTC cannot connect (NAT/firewall);
-   host is authoritative either way. No server of ours, no account, no secrets in this file. */
+   host is authoritative either way. Only server-side piece is the stateless
+   /api/publish ntfy relay; no accounts, no secrets in this file. */
 
 const MIRROR = "yt.chocolatemoo53.com"; // verified ad-free YouTube mirror (2026-12-21)
 

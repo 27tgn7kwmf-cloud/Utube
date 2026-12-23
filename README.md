@@ -21,7 +21,7 @@ pushes alone do not redeploy.
   strictly limited to `utube-room-CODE-(state|action|hello)`, no secrets)
 - `vercel.json` — static deploy config for Vercel (headers, clean URLs, no-cache for app files)
 
-## How rooms work without a server
+## How rooms work (PeerJS + ntfy relay + MQTT fallback)
 
 Rooms run peer-to-peer over WebRTC data channels via the public PeerJS broker.
 When WebRTC cannot connect (NAT/firewall — the guest retries and never joins),
@@ -53,7 +53,8 @@ Consequences, honestly:
   connection reconnects/re-registers the same room id automatically.
 - Joining retries the direct connection up to 5 times over ~30s with a fresh
   connection each time (broker/WebRTC flakiness, host registration appearing
-  late), shows "Joining room CODE… attempt n/5", and in parallel from ~7s
+  late), shows "Joining room CODE… attempt n/5", starts the ntfy transport
+  immediately in parallel with the direct connection, and from ~7s also
   cycles the MQTT fallback brokers until the host's state appears. It gives
   up with a Retry button only when all transports are exhausted. A guest
   whose host drops re-joins automatically the same way.
@@ -126,15 +127,19 @@ as a `file://` URL will not work properly.
 
 ## Deploy
 
-- **Vercel** (current, utube-rho.vercel.app) — manual file deploy of
-  `index.html`, `style.css`, `app.js`, `README.md`, `vercel.json` to the
-  `utube` project, production target, framework preset "Other".
+- **Vercel** (current, utube-rho.vercel.app) — manual file deploy of all
+  6 files: `index.html`, `style.css`, `app.js`, `README.md`, `vercel.json`,
+  and `api/publish.js` (the ntfy relay function — rooms' fallback transport
+  needs it, do not omit it), to the `utube` project, production target,
+  framework preset "Other".
   `vercel.json` sets clean URLs and headers. If a GitHub login connection
   is added to Vercel later, importing this private repo would make pushes
   to `main` redeploy automatically; until then they do not.
-  Rooms keep working via PeerJS; HTTPS from Vercel satisfies WebRTC.
-- **Own server / Oracle** — serve the three files with any static server
-  (nginx/Caddy) over HTTPS. HTTPS is required for WebRTC in most browsers.
+  Rooms use PeerJS direct, the ntfy relay, and MQTT fallback; HTTPS from
+  Vercel satisfies WebRTC.
+- **Own server / Oracle** — serve the static files with any static server
+  (nginx/Caddy) over HTTPS and provide an equivalent `/api/publish` relay
+  endpoint. HTTPS is required for WebRTC in most browsers.
 - If rooms ever need to survive the host leaving, add a small realtime
   backend (e.g. Supabase Realtime or a WebSocket service) — the frontend
   state model already centralises room state in one object.
