@@ -189,3 +189,5 @@ footer{max-width:780px;padding:10px}
 .controls>button{min-width:0}
 #seekBackBtn,#seekFwdBtn{flex:none;padding:0 10px;font-family:var(--mono)}
 button:disabled{opacity:.38}
+
+details.more>summary{border:1px solid var(--line);border-radius:4px;padding:0 12px;color:var(--text);background:var(--surface,#111)}

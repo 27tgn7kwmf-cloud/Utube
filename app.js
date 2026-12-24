@@ -542,12 +542,19 @@ function makeCode() {
   const abc = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
   return Array.from({length:6}, () => abc[Math.floor(Math.random()*abc.length)]).join("");
 }
+let broadcastRepeatTimer = null;
 function broadcast() {
   if (!me.host) return;
   const msg = {type:"state", state:S, people:peopleCount};
   conns.forEach(c => { try { c.send(msg); } catch {} });
   mqttPublishState(); // retained, throttled; no-op when MQTT is down
   ntfyPublishState(); // via /api/publish relay, throttled; no-op when ntfy is down
+  // One repeat publish: a single lost relay/EventSource delivery must not
+  // leave guests on stale state (e.g. Host only toggled) until the heartbeat.
+  if (!broadcastRepeatTimer) broadcastRepeatTimer = setTimeout(() => {
+    broadcastRepeatTimer = null;
+    if (me.host && S) { mqttPublishState(true); ntfyPublishState(true); }
+  }, 1500);
 }
 function recountPeople() { // host: self + direct + fallback guests (union by id)
   const ids = new Set([...mqttGuests.keys(), ...ntfyGuests.keys()]);
@@ -990,10 +997,10 @@ function joinRoom(code, opts) {
   const startedAt = Date.now();
   let joined = false, peerExhausted = false, mqttExhausted = false, mqttStarted = false;
   let ntfyExhausted = false, sawStaleNtfy = false;
-  let brokerWaitTimer = null, sawStaleState = false, lastStateAt = 0, brokerWaits = 0;
+  let brokerWaitTimer = null, sawStaleState = false, lastStateAt = 0, lastStateTs = 0, brokerWaits = 0;
   const succeed = (d, via) => {
     if (gen !== netGen || joined) return;
-    joined = true; transport = via; lastStateAt = Date.now();
+    joined = true; transport = via; lastStateAt = Date.now(); lastStateTs = d.ts || 0;
     clearJoinTimers(); clearTimeout(brokerWaitTimer);
     if (via !== "mqtt") guestMqttBye();            // drop losing fallbacks
     if (via !== "ntfy") guestNtfyBye();
@@ -1043,7 +1050,7 @@ function joinRoom(code, opts) {
         }
         succeed(msg, "ntfy");
       } else if (transport === "ntfy") {
-        lastStateAt = Date.now();
+        lastStateAt = Date.now(); lastStateTs = msg.ts || lastStateTs;
         S = msg.state; peopleCount = msg.people || 1; renderAll();
       }
     }, () => {
@@ -1052,6 +1059,23 @@ function joinRoom(code, opts) {
       ntfyGuestHeartbeat = setInterval(() => {
         if (gen !== netGen) { clearInterval(ntfyGuestHeartbeat); return; }
         hello(); // presence for the host's people count
+        if (joined && transport === "ntfy" && Date.now() - lastStateAt > 12000) {
+          // EventSource can stall (background tab): poll ntfy's cache directly
+          // so a state change still lands instead of waiting for rejoin.
+          fetch("https://ntfy.sh/" + topics.state + "/json?poll=1&since=90s")
+            .then(r => r.ok ? r.text() : "")
+            .then(text => {
+              if (gen !== netGen || !joined || transport !== "ntfy") return;
+              let latest = null;
+              text.split("\n").forEach(line => {
+                const m = line.trim() && parseNtfyEnvelope(line);
+                if (m && m.kind === "state" && m.state && m.state.code === code &&
+                    m.hostId !== me.id && (m.ts || 0) > lastStateTs) latest = m;
+              });
+              if (latest) { lastStateAt = Date.now(); lastStateTs = latest.ts;
+                S = latest.state; peopleCount = latest.people || 1; renderAll(); }
+            }).catch(() => {});
+        }
         if (joined && transport === "ntfy" && Date.now() - lastStateAt > 25000) {
           clearInterval(ntfyGuestHeartbeat);
           setNetStatus("error", "● host disconnected — rejoining…");
