@@ -90,7 +90,13 @@ seek buttons beside it. Guests can play/pause/seek/queue (buttons, or
 seeking inside the YouTube/native player itself, which becomes the room
 seek) unless the host turns on Host only — then guest controls disable
 and an in-player seek is pulled back to the room second. Sync stays
-available to guests either way: it only fixes their own player.
+available to guests either way: it only fixes their own player. A thin
+progress bar with elapsed/total shows when the player reports a duration
+(YouTube API, native file/HLS; embeds that report none get no fake bar),
+and tapping it seeks the room under the same Host only rules. Keyboard:
+Space/K play-pause, arrows seek ∓10s, F fullscreen, M mute. An
+autoplay-blocked guest can tap anywhere on the page to unmute/play their
+own player without touching room state.
 
 Search uses CORS-friendly public APIs (an Invidious mirror for YouTube,
 PeerTube, Internet Archive, Wikimedia Commons), renders results

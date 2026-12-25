@@ -988,7 +988,7 @@ function joinRoom(code, opts) {
   if (me.host) { stopMqtt(true); stopNtfy(); } else { guestMqttBye(); guestNtfyBye(); }
   clearInterval(mqttHeartbeat);
   me.host = false; transport = null; lastJoinCode = code;
-  if (!rejoin) { S = null; peopleCount = 1; }
+  if (!rejoin) { S = null; peopleCount = 1; stopAllPlayers(); appliedKey = ""; }
   try { peer && peer.destroy(); } catch {} peer = null; hostConn = null; conns = [];
   $("joinCode").value = code;
   $("joinRetry").classList.add("hidden");
@@ -1278,7 +1278,7 @@ function applyAction(a, fromHost, fromName) {
   const now = Date.now();
   switch (a.type) {
     case "stage": {
-      const v = sanitizeVideo(a.video); if (!v) break;
+      const v = sanitizeVideo(a.video); if (!v || isOwnUtubeVideo(v)) break;
       S.video = v;
       S.sources = (Array.isArray(a.sources) ? a.sources : [v]).slice(0,12).map(sanitizeVideo).filter(Boolean);
       if (!S.sources.some(x => sameVideo(x, v))) S.sources.unshift(v);
@@ -1287,10 +1287,11 @@ function applyAction(a, fromHost, fromName) {
       break; }
     case "addSource": {
       const v = sanitizeVideo(a.video);
+      if (isOwnUtubeVideo(v)) break;
       if (v && !S.sources.some(s => sameVideo(s, v))) S.sources.push(v);
       break; }
     case "switchSource": {
-      const v = sanitizeVideo(a.video); if (!v) break;
+      const v = sanitizeVideo(a.video); if (!v || isOwnUtubeVideo(v)) break;
       const pos = roomPos(now);
       if (!S.sources.some(x => sameVideo(x, v))) S.sources.push(v);
       S.video = v; S.anchorPos = pos; S.countdownEnd = S.playing ? now + 1500 : 0;
@@ -1309,7 +1310,8 @@ function applyAction(a, fromHost, fromName) {
       S.anchorPos = Math.max(0, a.pos); S.countdownEnd = S.playing ? now + 1200 : 0;
       S.anchorAt = S.countdownEnd || now;
       break;
-    case "queueAdd": { const v = sanitizeVideo(a.video); if (v && S.queue.length < 100) S.queue.push(v); break; }
+    case "queueAdd": { const v = sanitizeVideo(a.video);
+      if (v && !isOwnUtubeVideo(v) && S.queue.length < 100) S.queue.push(v); break; }
     case "queueRemove":
       if (Number.isInteger(a.index) && a.index >= 0 && a.index < S.queue.length) S.queue.splice(a.index, 1);
       break;
@@ -2143,12 +2145,35 @@ function stageWithSources(v, autoplay, sources) {
 }
 
 /* ---------- input handling ---------- */
+function ownUtubeRoomCode(raw) {
+  // Returns "" for not-Utube, null for Utube without a room, else the code.
+  // Staging Utube inside Utube would recurse rooms infinitely.
+  try {
+    const u = new URL(raw);
+    const own = u.hostname === location.hostname ||
+      u.hostname === "utube-rho.vercel.app" ||
+      /^utube-[a-z0-9-]+\.vercel\.app$/.test(u.hostname);
+    if (!own || !/^\/(index\.html)?$/.test(u.pathname)) return "";
+    const code = u.hash.replace("#", "").trim().toUpperCase();
+    return /^[A-Z0-9]{4,8}$/.test(code) ? code : null;
+  } catch { return ""; }
+}
+const isOwnUtubeVideo = v => !!v && [v.url, v.id, v.page].some(x =>
+  typeof x === "string" && ownUtubeRoomCode(x) !== "");
 function handleInput(text) {
   text = (text || "").trim();
   if (!text) return;
   if (/\.m3u(\?|$)/i.test(text) && extractUrl(text)) {
     if (window.__openLibrary) window.__openLibrary();
     $("libraryUrl").value = extractUrl(text); addLibraryFromUrl(text); return;
+  }
+  const ownCode = ownUtubeRoomCode(extractUrl(text) || text);
+  if (ownCode !== "") {
+    if (!ownCode) { note("That's Utube itself — paste a video link, or a room link to join that room."); return; }
+    if (S && S.code === ownCode) { note("You are already in room " + ownCode + "."); return; }
+    note("Joining room " + ownCode + "…");
+    joinRoom(ownCode);
+    return;
   }
   const v = parseLink(text);
   const looksLink = /https?:\/\/|\.[a-z]{2,}\//i.test(text);
@@ -2759,6 +2784,30 @@ function initLibrary() {
     saveLibrary(); renderLibrary(); libraryMsg("Library cleared from this device."); };
 }
 
+function playerDuration() {
+  if (!S || !S.video) return 0;
+  try {
+    if (S.video.hosting === "youtube" && !ytUsesMirror(S.video) && ytPlayer && ytReady)
+      return ytPlayer.getDuration() || 0;
+    if (S.video.hosting === "file" || S.video.hosting === "wikimedia") {
+      const el = $("nativeVideo");
+      return el.readyState >= 1 && isFinite(el.duration) ? el.duration : 0;
+    }
+  } catch {}
+  return 0; // embeds do not report duration: no fake progress bar
+}
+function updateProgress() {
+  const wrap = $("progressWrap"); if (!wrap) return;
+  const dur = playerDuration();
+  if (!dur || dur < 5) { wrap.classList.add("hidden"); return; }
+  const pos = Math.min(roomPos(Date.now()), dur);
+  wrap.classList.remove("hidden");
+  $("progressFill").style.width = (pos / dur * 100).toFixed(2) + "%";
+  $("progressBar").setAttribute("aria-valuenow", Math.round(pos / dur * 100));
+  const label = fmtTime(pos) + " / " + fmtTime(dur);
+  if ($("progressTime").textContent !== label) $("progressTime").textContent = label;
+}
+
 /* ---------- wiring ---------- */
 function init() {
   initHostings();
@@ -2822,6 +2871,28 @@ function init() {
     sendAction({type:"seek", pos:Math.max(0, roomPos(Date.now()) + d)}); };
   $("seekBackBtn").onclick = () => seekBy(-10);
   $("seekFwdBtn").onclick = () => seekBy(10);
+  $("progressBar").addEventListener("pointerdown", e => {
+    const dur = playerDuration(); if (!dur || !S) return;
+    if (S.hostOnly && !me.host) { note("Host only room — only the host can seek."); return; }
+    const r = e.currentTarget.getBoundingClientRect();
+    const ratio = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
+    sendAction({type:"seek", pos:Math.floor(ratio * dur)});
+  });
+  // Autoplay-blocked guest: first tap anywhere on the page (not a control)
+  // unmutes/plays the local player; room state is untouched.
+  document.addEventListener("pointerdown", e => {
+    if (!S || !S.playing || !S.video) return;
+    if (e.target.closest && e.target.closest("button,input,select,a,summary,label,#progressBar")) return;
+    try {
+      if (S.video.hosting === "youtube" && !ytUsesMirror(S.video) && ytPlayer && ytReady &&
+          ytPlayer.getPlayerState() !== 1) {
+        ytPlayer.seekTo(roomPos(Date.now()), true); ytPlayer.unMute(); ytPlayer.playVideo();
+      } else if (S.video.hosting === "file" || S.video.hosting === "wikimedia") {
+        const el = $("nativeVideo");
+        if (el.paused) { el.muted = false; el.play().catch(() => {}); }
+      }
+    } catch {}
+  });
   $("pauseBtn").onclick = () => {
     // stop the local player in the same tap; room state follows via host
     lastPauseAt = Date.now(); ytForcePlayUntil = 0; ytPrimed = false; ytPendingPrime = null;
@@ -2907,7 +2978,7 @@ function init() {
       ? fmtTime(roomPos(Date.now())) + (S.playing ? " ▶" : " ❚❚")
       : now.toTimeString().slice(0,5);
     if ($("clockText").textContent !== ct) $("clockText").textContent = ct;
-    try { syncLocalPlayer(); } catch {}
+    try { syncLocalPlayer(); updateProgress(); } catch {}
   }, 250);
 }
 document.addEventListener("DOMContentLoaded", init);

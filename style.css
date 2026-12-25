@@ -197,3 +197,11 @@ details.more>summary{border:1px solid var(--line);border-radius:4px;padding:0 12
 details.more[open]{flex:1 1 100%}
 details.more[open]>summary{display:inline-flex}
 .morebox{position:static;width:auto;margin-top:6px;box-shadow:none}
+
+#progressWrap{display:flex;align-items:center;gap:8px;margin:4px 0 0}
+#progressWrap.hidden{display:none}
+#progressBar{flex:1;height:22px;display:flex;align-items:center;cursor:pointer;touch-action:manipulation}
+#progressBar::before{content:"";position:absolute}
+#progressBar{background:linear-gradient(var(--line),var(--line)) center/100% 3px no-repeat;position:relative;border-radius:2px}
+#progressFill{height:3px;background:var(--red);width:0;border-radius:2px;pointer-events:none}
+#progressTime{font-family:var(--mono);font-size:11px;color:var(--mut);white-space:nowrap;font-variant-numeric:tabular-nums}
