@@ -2867,6 +2867,26 @@ function init() {
     playing: S?.playing, viewport: innerWidth + "x" + innerHeight,
     ua: navigator.userAgent.slice(0, 120)
   }, null, 1), e.target);
+  document.addEventListener("keydown", e => {
+    if (!S || !S.video || e.metaKey || e.ctrlKey || e.altKey) return;
+    const t = e.target;
+    if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" ||
+              t.tagName === "SELECT" || t.isContentEditable)) return;
+    const locked = S.hostOnly && !me.host;
+    if (e.code === "Space" && t && t.closest && t.closest("button,summary,a")) return; // native activation
+    if (e.code === "Space" || e.key.toLowerCase() === "k") {
+      if (locked) return;
+      e.preventDefault();
+      if (S.playing) $("pauseBtn").click(); else $("startBtn").click();
+    } else if (e.key === "ArrowLeft" && !locked) { e.preventDefault(); seekBy(-10); }
+    else if (e.key === "ArrowRight" && !locked) { e.preventDefault(); seekBy(10); }
+    else if (e.key.toLowerCase() === "f") $("fullscreenBtn").click();
+    else if (e.key.toLowerCase() === "m") {
+      const el = $("nativeVideo");
+      if (!el.classList.contains("hidden")) el.muted = !el.muted;
+      else if (ytPlayer && ytReady) try { ytPlayer.isMuted() ? ytPlayer.unMute() : ytPlayer.mute(); } catch {}
+    }
+  });
   const sendChat = () => { const t = $("chatInput").value.trim();
     if (t) { sendAction({type:"chat", text:t}); $("chatInput").value = ""; } };
   $("chatSend").onclick = sendChat;

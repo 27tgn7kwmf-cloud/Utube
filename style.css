@@ -191,3 +191,9 @@ footer{max-width:780px;padding:10px}
 button:disabled{opacity:.38}
 
 details.more>summary{border:1px solid var(--line);border-radius:4px;padding:0 12px;color:var(--text);background:var(--surface,#111)}
+
+/* More expands in-flow instead of covering the player/title */
+.controls{flex-wrap:wrap}
+details.more[open]{flex:1 1 100%}
+details.more[open]>summary{display:inline-flex}
+.morebox{position:static;width:auto;margin-top:6px;box-shadow:none}
