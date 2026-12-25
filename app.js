@@ -162,7 +162,7 @@ function embedUrl(v, opts) {
   switch (v.hosting) {
     case "youtube":
       if (opts.mirror) return `https://${opts.mirrorHost || MIRROR}/embed/${v.id}?autoplay=${ap}&start=${t}`;
-      return `https://www.youtube-nocookie.com/embed/${v.id}?autoplay=${ap}&playsinline=1&rel=0&start=${t}`;
+      return `https://www.youtube-nocookie.com/embed/${v.id}?autoplay=${ap}&playsinline=1&rel=0&hl=ru&cc_lang_pref=ru&start=${t}`;
     case "vimeo": return `https://player.vimeo.com/video/${v.id}?autoplay=${ap}&playsinline=1&dnt=1&title=0&byline=0&portrait=0${v.hash ? "&h=" + v.hash : ""}#t=${t}s`;
     case "dailymotion": return `https://www.dailymotion.com/embed/video/${v.id}?autoplay=${ap}&start=${t}`;
     case "twitch": return v.kind === "vod"
@@ -1279,6 +1279,36 @@ function loadHls(cb) { // CDN fallback: jsdelivr -> unpkg, like loadPeer; only f
   });
 }
 let dashPlayer = null, dashSrc = "";
+function pickAudioTrack(tracks) { // tracks: [{lang,label,original}] -> index or -1
+  if (!tracks || tracks.length < 2) return -1;
+  let i = tracks.findIndex(t => t.original);
+  if (i >= 0) return i;
+  const want = [(navigator.language || "").slice(0,2).toLowerCase(), "ru"];
+  for (const w of want) {
+    i = tracks.findIndex(t => String(t.lang || "").toLowerCase().startsWith(w) &&
+      !/descri|commentary/i.test(t.label || ""));
+    if (i >= 0) return i;
+  }
+  return -1;
+}
+/* YouTube DASH manifests carry one audio AdaptationSet per language; the
+   original is marked in the segment URL xtags (acont=original). dash.js
+   otherwise picks the first set, which for Russian videos is often the
+   English auto-dub — that is the "translates everything to English" bug. */
+function dashOriginalAudioIndex(manifestText) {
+  const sets = manifestText.match(/<AdaptationSet[\s\S]*?<\/AdaptationSet>/g) || [];
+  const audio = sets.filter(x => /mimeType="audio|contentType="audio/.test(x));
+  const tracks = audio.map(x => {
+    let decoded = x;
+    try { decoded = decodeURIComponent(x); } catch {}
+    const lang = (x.match(/\blang="([^"]*)"/) || [])[1] || "";
+    const label = ((x.match(/<Label[^>]*>([^<]*)<\/Label>/) || [])[1] || "") +
+      ((x.match(/<Role[^>]*value="([^"]*)"/) || [])[1] || "");
+    return {lang, label, original:/acont[^"<]*original|original/i.test(decoded) &&
+      !/descri/i.test(decoded)};
+  });
+  return {index: pickAudioTrack(tracks), tracks};
+}
 function destroyDash() {
   if (dashPlayer) { try { dashPlayer.destroy(); } catch {} dashPlayer = null; }
   dashSrc = "";
@@ -1505,7 +1535,7 @@ function applyPlayer(force) {
       if (!ytPlayer) {
         ytPlayer = new YT.Player("ytInner", {
           videoId: v.id,
-          playerVars: {playsinline:1, rel:0, controls:0, disablekb:1, fs:0, origin:location.origin, start:Math.floor(pos)},
+          playerVars: {playsinline:1, rel:0, controls:0, disablekb:1, fs:0, hl:"ru", cc_lang_pref:"ru", origin:location.origin, start:Math.floor(pos)},
           events: {
             onReady: e => { ytReady = true; ytLoadedId = ytLoadedId || v.id;
               if (!S || !S.video || S.video.hosting !== "youtube" || ytUsesMirror(S.video)) {
@@ -1617,9 +1647,36 @@ function applyPlayer(force) {
             if (!ok) { showPlayerAlert("Не удалось загрузить DASH-плеер. Нажми «След. mirror» в «Ещё»."); return; }
             dashPlayer = dashjs.MediaPlayer().create();
             dashPlayer.updateSettings({streaming:{buffer:{fastSwitchEnabled:true}}});
-            dashPlayer.initialize(el, src, !!(S && S.playing));
-            dashPlayer.on(dashjs.MediaPlayer.events.PLAYBACK_METADATA_LOADED, seekPlay);
-            dashPlayer.on(dashjs.MediaPlayer.events.ERROR, () => {
+            const player = dashPlayer;
+            let manifestPick = null, audioApplied = false;
+            const applyAudio = () => {
+              if (audioApplied || dashPlayer !== player) return;
+              let tracks = [];
+              try { tracks = player.getTracksFor("audio") || []; } catch {}
+              if (tracks.length < 2) return;
+              let idx = manifestPick ? manifestPick.index : -1;
+              if (idx < 0 || idx >= tracks.length) {
+                idx = pickAudioTrack(tracks.map(t => ({
+                  lang: t.lang || "", original: /original/i.test(JSON.stringify(t.roles || t.labels || "")),
+                  label: JSON.stringify(t.labels || "")})));
+              }
+              if (idx < 0) { audioApplied = true; return; }
+              try {
+                const cur = player.getCurrentTrackFor("audio");
+                if (!cur || cur.index !== tracks[idx].index) player.setCurrentTrack(tracks[idx]);
+                audioApplied = true;
+                setDiag({player:"playing · audio " +
+                  ((manifestPick && manifestPick.tracks[idx] && manifestPick.tracks[idx].lang) ||
+                   tracks[idx].lang || idx)});
+              } catch {}
+            };
+            fetch(src).then(r => r.ok ? r.text() : "").then(text => {
+              if (text) { manifestPick = dashOriginalAudioIndex(text); applyAudio(); }
+            }).catch(() => {});
+            player.initialize(el, src, !!(S && S.playing));
+            player.on(dashjs.MediaPlayer.events.STREAM_INITIALIZED, applyAudio);
+            player.on(dashjs.MediaPlayer.events.PLAYBACK_METADATA_LOADED, () => { seekPlay(); applyAudio(); });
+            player.on(dashjs.MediaPlayer.events.ERROR, () => {
               setDiag({error:"dash error"});
               showPlayerAlert("Mirror-поток упал (SABR/403). Нажми «След. mirror» в «Ещё» или переключи источник.");
             });
@@ -1647,7 +1704,12 @@ function applyPlayer(force) {
           fragLoadingTimeOut: 12000, fragLoadingMaxRetry: 3
         }); hlsPlayer = hls; hlsSrc = src;
         let recoveries = 0;
-        hls.on(Hls.Events.MANIFEST_PARSED, () => { recoveries = 0; markPlayerLoaded("native:" + src); });
+        hls.on(Hls.Events.MANIFEST_PARSED, () => { recoveries = 0; markPlayerLoaded("native:" + src);
+          const tracks = (hls.audioTracks || []).map(t => ({lang:t.lang || "", label:t.name || "",
+            original:!!t.default && !/descri/i.test(t.name || "")}));
+          const idx = pickAudioTrack(tracks);
+          if (idx >= 0 && hls.audioTrack !== idx) hls.audioTrack = idx;
+        });
         hls.on(Hls.Events.ERROR, (evt, data) => {
           if (hlsPlayer !== hls || !data.fatal) return; // non-fatal: hls.js recovers on its own
           const kind = data.type === Hls.ErrorTypes.NETWORK_ERROR ? "network"
