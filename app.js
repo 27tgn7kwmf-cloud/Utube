@@ -766,7 +766,7 @@ function startHostMqtt(code, gen) {
       clearInterval(mqttHeartbeat);
       mqttHeartbeat = setInterval(() => { // fresh retained ts + presence expiry
         if (gen !== netGen || !me.host) { clearInterval(mqttHeartbeat); return; }
-        const cutoff = Date.now() - 12000;
+        const cutoff = Date.now() - 30000;
         let changed = false;
         mqttGuests.forEach((g, id) => { if (g.at < cutoff) { mqttGuests.delete(id); changed = true; } });
         if (changed) { recountPeople(); broadcast(); }
@@ -869,7 +869,7 @@ function startHostNtfy(code, gen) {
   clearInterval(ntfyHostHeartbeat);
   ntfyHostHeartbeat = setInterval(() => { // fresh state ts + presence expiry
     if (gen !== netGen || !me.host) { clearInterval(ntfyHostHeartbeat); return; }
-    const cutoff = Date.now() - 12000;
+    const cutoff = Date.now() - 30000;
     let changed = false;
     ntfyGuests.forEach((g, id) => { if (g.at < cutoff) { ntfyGuests.delete(id); changed = true; } });
     if (changed) { recountPeople(); broadcast(); }
@@ -1080,7 +1080,7 @@ function joinRoom(code, opts) {
                 S = latest.state; peopleCount = latest.people || 1; renderAll(); }
             }).catch(() => {});
         }
-        if (joined && transport === "ntfy" && Date.now() - lastStateAt > 25000) {
+        if (joined && transport === "ntfy" && Date.now() - lastStateAt > 60000) {
           clearInterval(ntfyGuestHeartbeat);
           setNetStatus("error", "● хост отключился — переподключаемся…");
           note("Хост отключился. Твой плеер сохраняет позицию; возвращаемся в комнату " + code + "…");
@@ -1124,7 +1124,7 @@ function joinRoom(code, opts) {
         mqttHeartbeat = setInterval(() => {
           if (gen !== netGen) { clearInterval(mqttHeartbeat); return; }
           hello(); // presence for the host's people count
-          if (joined && transport === "mqtt" && Date.now() - lastStateAt > 25000) {
+          if (joined && transport === "mqtt" && Date.now() - lastStateAt > 60000) {
             // host heartbeat gone: room ended or host vanished
             clearInterval(mqttHeartbeat);
             setNetStatus("error", "● хост отключился — переподключаемся…");
@@ -1915,7 +1915,8 @@ function syncLocalPlayer() {
       try { ytPlayer.seekTo(S.anchorPos, true); ytPlayer.unMute(); ytPlayer.playVideo(); } catch {}
       ytPrimed = false;
     }
-    if (S.playing && S.video && (S.video.hosting === "file" || S.video.hosting === "wikimedia")) {
+    if (S.playing && S.video && (S.video.hosting === "file" || S.video.hosting === "wikimedia" ||
+        (S.video.hosting === "youtube" && ytUsesMirror(S.video) && ytStreamCache[S.video.id]))) {
       const el = $("nativeVideo");
       if (!hlsPending(S.video, el)) // else loadedmetadata -> seekPlay starts it when hls.js attaches
         try { if (el.readyState >= 1 && isFinite(el.duration)) el.currentTime = S.anchorPos;
@@ -2002,9 +2003,14 @@ function syncLocalPlayer() {
       const dur = ytPlayer.getDuration() || 0;
       const liveYt = dur > 0 && dur - cur < 180 && cur - pos > 180;
       if (shouldPlay) {
-        if (!liveYt && Math.abs(cur - pos) > 2.5 && now - lastSeekAt > 3000) {
+        const drift = pos - cur;
+        if (!liveYt && Math.abs(drift) > 2.5 && now - lastSeekAt > 5000 &&
+            ytPlayer.getPlayerState() === 1) {
           lastSeekAt = now; ytPlayer.seekTo(pos, true);
-        }
+          try { ytPlayer.setPlaybackRate(1); } catch {}
+        } else if (!liveYt && Math.abs(drift) > 0.35 && ytPlayer.getPlayerState() === 1) {
+          try { ytPlayer.setPlaybackRate(drift > 0 ? 1.25 : 0.75); } catch {}
+        } else { try { if (ytPlayer.getPlaybackRate() !== 1) ytPlayer.setPlaybackRate(1); } catch {} }
         if (ytPrimed) { try { ytPlayer.seekTo(pos, true); ytPlayer.unMute(); } catch {} ytPrimed = false; }
         if (ytPlayer.getPlayerState() !== 1 && ytPlayer.getPlayerState() !== 3 && now - lastGuestPlayAt > 1000) { lastGuestPlayAt = now; ytPlayer.playVideo(); }
       } else if (!ytPrimed && ytPlayer.getPlayerState() === 1) ytPlayer.pauseVideo();
@@ -2016,11 +2022,17 @@ function syncLocalPlayer() {
       const seekTo = !el.paused && isFinite(el.duration) ? guestSeekedTo(el.currentTime) : null;
       if (seekTo !== null) { sendAction({type:"seek", pos:seekTo}); return; }
       if (shouldPlay) {
-        if (isFinite(el.duration) && Math.abs(el.currentTime - pos) > 2.5 && now - lastSeekAt > 3000) {
-          lastSeekAt = now; el.currentTime = pos;
-        }
+        const drift = pos - el.currentTime; // >0 guest behind host
+        if (isFinite(el.duration) && Math.abs(drift) > 2.5 && now - lastSeekAt > 5000 &&
+            el.readyState >= 3 && !el.seeking) {
+          // hard seek only with buffer in hand: seeking a buffering DASH
+          // guest every few seconds discards its buffer and it never catches up
+          lastSeekAt = now; el.currentTime = pos; el.playbackRate = 1;
+        } else if (isFinite(el.duration) && Math.abs(drift) > 0.35) {
+          el.playbackRate = Math.min(1.12, Math.max(0.9, 1 + drift * 0.04)); // soft catch-up, no rebuffer
+        } else if (el.playbackRate !== 1) el.playbackRate = 1;
         if (el.paused) el.play().catch(()=>{});
-      } else if (!el.paused) el.pause();
+      } else { if (!el.paused) el.pause(); if (el.playbackRate !== 1) el.playbackRate = 1; }
     }
   }
 }
@@ -3180,6 +3192,12 @@ function init() {
   const hash = location.hash.replace("#", "").trim().toUpperCase();
   if (/^[A-Z0-9]{4,8}$/.test(hash)) joinRoom(hash);
 
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden || !S) return;
+    // background tab timers throttle: on return, republish/refresh at once
+    // instead of looking disconnected to the other side
+    if (me.host) broadcast(); else renderAll();
+  });
   setInterval(() => { // clock + sync tick
     const now = new Date();
     const s = now.getSeconds() + now.getMilliseconds()/1000;
