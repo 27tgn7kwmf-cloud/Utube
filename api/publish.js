@@ -24,11 +24,16 @@ module.exports = async (req, res) => {
     return;
   }
   try {
-    const r = await fetch("https://ntfy.sh/" + topic, {
+    const post = () => fetch("https://ntfy.sh/" + topic, {
       method: "POST",
       headers: {"Content-Type": "text/plain; charset=utf-8"},
       body: message
     });
+    let r = await post();
+    if (r.status === 429) { // shared relay IP rate-limited: one backed-off retry
+      await new Promise(done => setTimeout(done, 1500));
+      r = await post();
+    }
     res.status(r.ok ? 200 : 502).json({ok: r.ok, ntfyStatus: r.status});
   } catch (e) {
     res.status(502).json({ok: false, error: "ntfy unreachable"});

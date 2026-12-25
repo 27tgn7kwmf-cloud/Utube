@@ -405,8 +405,8 @@ const JOIN_DEADLINE_MS = JOIN_ATTEMPTS * JOIN_ATTEMPT_MS; // 30000
    the PeerJS room id. No credentials exist to leak. */
 const MQTT_BROKERS = [
   "wss://broker.emqx.io:8084/mqtt",
-  "wss://test.mosquitto.org:8081/mqtt",
-  "wss://broker.hivemq.com:8884/mqtt"
+  "wss://broker-cn.emqx.io:8084/mqtt",
+  "wss://test.mosquitto.org:8081/mqtt"
 ];
 const mqttTopics = code => {
   const base = "utube-room-" + String(code || "").trim().toUpperCase();
@@ -552,13 +552,16 @@ function broadcast() {
   const msg = {type:"state", state:S, people:peopleCount};
   conns.forEach(c => { try { c.send(msg); } catch {} });
   mqttPublishState(); // retained, throttled; no-op when MQTT is down
-  ntfyPublishState(); // via /api/publish relay, throttled; no-op when ntfy is down
-  // One repeat publish: a single lost relay/EventSource delivery must not
-  // leave guests on stale state (e.g. Host only toggled) until the heartbeat.
-  if (!broadcastRepeatTimer) broadcastRepeatTimer = setTimeout(() => {
-    broadcastRepeatTimer = null;
-    if (me.host && S) { mqttPublishState(true); ntfyPublishState(true); }
-  }, 1500);
+  const pub = ntfyPublishState(); // via /api/publish relay, throttled
+  // Repeat only when the relay publish FAILED: unconditional repeats got
+  // the shared relay IP rate-limited by ntfy (429) and guests could not join.
+  if (pub && !broadcastRepeatTimer) pub.then(ok => {
+    if (ok || broadcastRepeatTimer) return;
+    broadcastRepeatTimer = setTimeout(() => {
+      broadcastRepeatTimer = null;
+      if (me.host && S) ntfyPublishState(true);
+    }, 2500);
+  });
 }
 function recountPeople() { // host: self + direct + fallback guests (union by id)
   const ids = new Set([...mqttGuests.keys(), ...ntfyGuests.keys()]);
@@ -837,13 +840,14 @@ function ntfyPublishState(force) { // host state, throttled like MQTT's
   let state = S;
   if (JSON.stringify(S).length > 18000) // relay caps messages at 20000 chars
     state = {...S, chat:(S.chat || []).slice(-20), queue:(S.queue || []).slice(0, 20)};
-  ntfyPublish(ntfyTopics(S.code).state,
+  return ntfyPublish(ntfyTopics(S.code).state,
     {kind:"state", state, people:peopleCount, hostId:me.id, ts:now})
     .then(ok => {
       if (!me.host || !S) return;
       const was = hostNet.ntfy;
       hostNet.ntfy = ok ? "ready" : "error";
       if (was !== hostNet.ntfy) renderHostNet();
+      return ok;
     });
 }
 function startHostNtfy(code, gen) {
@@ -874,7 +878,7 @@ function startHostNtfy(code, gen) {
     ntfyGuests.forEach((g, id) => { if (g.at < cutoff) { ntfyGuests.delete(id); changed = true; } });
     if (changed) { recountPeople(); broadcast(); }
     ntfyPublishState(true);
-  }, 5000);
+  }, 20000);
 }
 function createRoom(code, then) {
   stageSeq++;
@@ -1047,7 +1051,7 @@ function joinRoom(code, opts) {
       if (msg.kind !== "state" || !msg.state || msg.state.code !== code) return;
       if (msg.hostId === me.id) return;
       if (!joined) {
-        if (!mqttStateFresh(msg) && !sawStaleNtfy) {
+        if (!mqttStateFresh(msg) && Date.now() - (msg.ts || 0) >= 120000 && !sawStaleNtfy) {
           sawStaleNtfy = true; hello(); // confirm host is live, not a cached state
           status("Входим в комнату " + code + "… комната найдена через ntfy, проверяем, что хост на месте…");
           return;
@@ -1086,11 +1090,36 @@ function joinRoom(code, opts) {
           note("Хост отключился. Твой плеер сохраняет позицию; возвращаемся в комнату " + code + "…");
           joinRoom(code, {rejoin:true});
         }
-      }, 5000);
+      }, 15000);
       if (joined && transport === "ntfy")
         setNetStatus("ready", "● подключено · ntfy");
     }, () => { ctl.open = false; });
     if (!ctl.es) { ntfyExhausted = true; maybeGiveUp("ntfy unavailable"); return; }
+    // While joining, poll ntfy's cache every 4s and re-hello: EventSource
+    // alone missed host state when relay publishes were rate-limited, and
+    // the 15s presence hello was too slow to trigger a fresh host answer.
+    const pollJoin = () => {
+      if (gen !== netGen || joined) return;
+      hello();
+      fetch("https://ntfy.sh/" + topics.state + "/json?poll=1&since=90s")
+        .then(r => r.ok ? r.text() : "")
+        .then(text => {
+          if (gen !== netGen || joined) return;
+          let latest = null;
+          text.split("\n").forEach(line => {
+            const m = line.trim() && parseNtfyEnvelope(line);
+            if (m && m.kind === "state" && m.state && m.state.code === code &&
+                m.hostId !== me.id && (m.ts || 0) >= (latest ? latest.ts || 0 : 0)) latest = m;
+          });
+          // Accept cached state up to 2min old: roomPos extrapolates from
+          // the anchor, so position is still right; host-gone logic covers
+          // a truly dead host. Fresh-only join timed out when relay
+          // publishes were rate-limited after the first successful one.
+          if (latest && Date.now() - (latest.ts || 0) < 120000) succeed(latest, "ntfy");
+        }).catch(() => {});
+      joinTimer(pollJoin, 4000);
+    };
+    joinTimer(pollJoin, 2000);
     joinTimer(() => { // no host state via ntfy in 40s: this path is exhausted
       if (gen === netGen && !joined) { ntfyExhausted = true; maybeGiveUp("host not found via ntfy"); }
     }, 40000);
@@ -1168,7 +1197,7 @@ function joinRoom(code, opts) {
       }
     });
   };
-  joinTimer(startGuestMqtt, 7000);
+  joinTimer(startGuestMqtt, 2500);
   loadPeer(ok => {
     if (gen !== netGen || joined) return;
     if (!ok) { peerExhausted = true; startGuestMqtt(); maybeGiveUp("PeerJS failed to load"); return; }
