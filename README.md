@@ -116,7 +116,9 @@ link (some may ask to log in) and a pasted link then plays in the room.
 VK embeds go through `vkvideo.ru` (video and clip links, hash preserved).
 Embed autoplay may start muted; the UI says to tap the player for sound.
 
-**Add source** (in the hostings panel) adds your own HLS hosting beside the
+**Add source** (in the hostings panel) offers ready open catalogs first
+(iptv-org RU TV / Movies / Kids / Music — one tap adds and loads, + All
+adds all four), and adds your own HLS hosting beside the
 built-in 24: a name plus a playlist (.m3u) or catalog/site URL, saved in
 localStorage (`utube-custom-sources`) on that device only, removable with
 its ✕ button; the `// HOSTINGS (n)` count includes custom sources.

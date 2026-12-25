@@ -1,10 +1,10 @@
 <!doctype html>
-<html lang="en">
+<html lang="ru">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Utube — watch together</title>
-<meta name="description" content="Minimal watch-together video aggregator. Paste a link, share a room code, watch in sync.">
+<title>Utube — смотреть вместе</title>
+<meta name="description" content="Минимальный агрегатор видео для совместного просмотра. Вставь ссылку, поделись кодом комнаты, смотри синхронно.">
 <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
 <link rel="preconnect" href="https://www.youtube.com">
 <link rel="preconnect" href="https://www.youtube-nocookie.com">
@@ -15,7 +15,7 @@
 <body>
 <header>
   <div class="logo">U<span>tube</span></div>
-  <div id="clock" title="Room clock" role="timer" aria-label="Room clock"><div id="clockFace" aria-hidden="true"><i id="handH"></i><i id="handM"></i><i id="handS"></i><b></b></div><div id="clockText">--:--</div></div>
+  <div id="clock" title="Часы комнаты" role="timer" aria-label="Часы комнаты"><div id="clockFace" aria-hidden="true"><i id="handH"></i><i id="handM"></i><i id="handS"></i><b></b></div><div id="clockText">--:--</div></div>
 </header>
 
 <main>
@@ -23,17 +23,17 @@
   <section id="lobby">
     <div class="row">
       <input id="mainInput" type="text" inputmode="search" enterkeyhint="go" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"
-             placeholder="Link or search…" aria-label="Video link or search words">
-      <button type="button" id="mainGo" class="primary">Go</button>
+             placeholder="Ссылка или поиск…" aria-label="Ссылка на видео или слова для поиска">
+      <button type="button" id="mainGo" class="primary">Открыть</button>
     </div>
     <div class="row">
       <input id="joinCode" type="text" autocomplete="off" autocapitalize="characters" maxlength="6"
-             placeholder="Room code" aria-label="Room code">
-      <button type="button" id="joinBtn">Join</button>
-      <button type="button" id="rejoinBtn" class="hidden">Rejoin</button>
+             placeholder="Код комнаты" aria-label="Код комнаты">
+      <button type="button" id="joinBtn">Войти</button>
+      <button type="button" id="rejoinBtn" class="hidden">Вернуться</button>
     </div>
-    <details class="mini"><summary>Test players</summary>
-      <div class="tests" aria-label="Playback tests">
+    <details class="mini"><summary>Тест плееров</summary>
+      <div class="tests" aria-label="Тесты воспроизведения">
         <button type="button" data-test="yt">YouTube</button>
         <button type="button" data-test="file">MP4</button>
         <button type="button" data-test="hls">HLS</button>
@@ -41,58 +41,59 @@
       </div>
     </details>
     <div id="lobbyMsg" class="msg" role="status" aria-live="polite"></div>
-    <button type="button" id="joinRetry" class="hidden">Retry join</button>
+    <button type="button" id="joinRetry" class="hidden">Повторить вход</button>
   </section>
 
   <!-- ROOM -->
   <section id="room" class="hidden">
     <div class="roombar">
-      <button type="button" id="leaveBtn" aria-label="Back to lobby">←</button>
-      <button type="button" id="roomCode" class="codebtn" title="Copy room code" aria-label="Copy room code">------</button>
-      <button type="button" id="shareBtn" class="primary" title="Share invite link" aria-label="Share invite link">Share</button>
-      <div id="people" title="People in room">1</div>
+      <button type="button" id="leaveBtn" aria-label="Назад в лобби">←</button>
+      <button type="button" id="roomCode" class="codebtn" title="Скопировать код комнаты" aria-label="Скопировать код комнаты">------</button>
+      <button type="button" id="shareBtn" class="primary" title="Поделиться ссылкой-приглашением" aria-label="Поделиться ссылкой-приглашением">Поделиться</button>
+      <div id="people" title="Люди в комнате">1</div>
     </div>
     <div id="netStatus" class="netstatus" role="status" aria-live="polite"></div>
 
     <div id="stage">
       <div id="playerBox">
         <div id="ytBox" class="hidden"><div id="ytInner"></div></div>
-        <video id="nativeVideo" class="hidden" controls playsinline preload="auto" aria-label="Video player"></video>
+        <video id="nativeVideo" class="hidden" controls playsinline preload="auto" aria-label="Видеоплеер"></video>
         <iframe id="frame" class="hidden" allowfullscreen
           allow="autoplay; encrypted-media; picture-in-picture; fullscreen; accelerometer; gyroscope"
-          referrerpolicy="strict-origin-when-cross-origin" title="Video player"></iframe>
-        <div id="stageEmpty">Paste a link or search below.</div>
-        <div id="countdown" class="hidden" role="status" aria-live="polite" aria-label="Starting countdown"><div id="countNum">3</div></div>
+          referrerpolicy="strict-origin-when-cross-origin" title="Видеоплеер"></iframe>
+        <div id="stageEmpty">Вставь ссылку или поищи ниже.</div>
+        <div id="countdown" class="hidden" role="status" aria-live="polite" aria-label="Обратный отсчёт"><div id="countNum">3</div></div>
         <div id="joinPill" class="hidden" role="status"></div>
       </div>
       <div id="nowTitle"></div>
       <div id="frameNote" class="msg" role="status"></div>
       <div id="playerAlert" class="playeralert hidden" role="status">
         <span id="playerAlertText"></span>
-        <button type="button" id="retryBtn">Retry</button>
-        <button type="button" id="alertNextBtn" class="hidden">Next source</button>
+        <button type="button" id="retryBtn">Повторить</button>
+        <button type="button" id="alertNextBtn" class="hidden">След. источник</button>
       </div>
       <div id="progressWrap" class="hidden">
-        <div id="progressBar" role="slider" aria-label="Seek" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" tabindex="0"><div id="progressFill"></div></div>
+        <div id="progressBar" role="slider" aria-label="Перемотка" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" tabindex="0"><div id="progressFill"></div></div>
         <span id="progressTime"></span>
       </div>
       <div class="controls">
-        <button type="button" id="startBtn" class="primary">▶ Start</button>
-        <button type="button" id="pauseBtn" class="hidden">❚❚ Pause</button>
-        <button type="button" id="seekBackBtn" title="Back 10 seconds (guests too, unless Host only)">−10</button>
-        <button type="button" id="seekFwdBtn" title="Forward 10 seconds (guests too, unless Host only)">+10</button>
-        <button type="button" id="syncBtn">Sync</button>
-        <button type="button" id="nextSourceBtn" class="hidden">Next</button>
-        <details class="more"><summary>More</summary>
+        <button type="button" id="startBtn" class="primary">▶ Старт</button>
+        <button type="button" id="pauseBtn" class="hidden">❚❚ Пауза</button>
+        <button type="button" id="seekBackBtn" title="Назад 10 секунд (гостям тоже, если не включён режим только хоста)">−10</button>
+        <button type="button" id="seekFwdBtn" title="Вперёд 10 секунд (гостям тоже, если не включён режим только хоста)">+10</button>
+        <button type="button" id="syncBtn">Синхр.</button>
+        <button type="button" id="nextSourceBtn" class="hidden">Далее</button>
+        <details class="more"><summary>Ещё</summary>
           <div class="morebox">
-            <button type="button" id="adblockBtn" aria-pressed="false" title="Route YouTube via the ad-free mirror">Adblock</button>
-            <button type="button" id="vpnBtn" aria-pressed="false" title="Mirror route only; a page cannot change your device IP">VPN route</button>
-            <button type="button" id="fullscreenBtn">Fullscreen</button>
-            <button type="button" id="findSources" class="hidden">Find sources</button>
-            <a id="openOriginal" href="#" target="_blank" rel="noopener" class="btnlink hidden">Original ↗</a>
-            <label class="toggle" title="On: only host can play/pause/seek/queue. Off: guests can too."><input type="checkbox" id="hostOnly"> Host only</label>
+            <button type="button" id="adblockBtn" aria-pressed="false" title="YouTube через mirror без рекламы">Adblock</button>
+            <button type="button" id="mirrorNextBtn" class="hidden">След. mirror</button>
+            <button type="button" id="vpnBtn" aria-pressed="false" title="Только mirror-маршрут; страница не может сменить IP устройства">VPN-маршрут</button>
+            <button type="button" id="fullscreenBtn">Во весь экран</button>
+            <button type="button" id="findSources" class="hidden">Найти источники</button>
+            <a id="openOriginal" href="#" target="_blank" rel="noopener" class="btnlink hidden">Оригинал ↗</a>
+            <label class="toggle" title="Вкл: только хост управляет воспроизведением. Выкл: гости тоже могут."><input type="checkbox" id="hostOnly"> Только хост</label>
             <div id="diag">route: — · player: — · frame: — · error: none</div>
-            <button type="button" id="copyDiag">Copy diag</button>
+            <button type="button" id="copyDiag">Копировать diag</button>
           </div>
         </details>
       </div>
@@ -101,76 +102,78 @@
 
     <div class="row">
       <input id="roomInput" type="text" inputmode="search" enterkeyhint="go" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"
-             placeholder="Link or search…" aria-label="Video link or search words">
-      <button type="button" id="roomGo" class="primary">Go</button>
+             placeholder="Ссылка или поиск…" aria-label="Ссылка на видео или слова для поиска">
+      <button type="button" id="roomGo" class="primary">Открыть</button>
     </div>
-    <details id="searchOptions" class="mini"><summary>Search options</summary>
+    <details id="searchOptions" class="mini"><summary>Параметры поиска</summary>
       <div class="row smallrow">
-        <label class="toggle"><input type="checkbox" id="everywhere" checked> Everywhere</label>
-        <select id="oneSite" aria-label="Search one site"></select>
-        <button type="button" id="freeFilms">Free films</button>
+        <label class="toggle"><input type="checkbox" id="everywhere" checked> Везде</label>
+        <select id="oneSite" aria-label="Искать на одном сайте"></select>
+        <button type="button" id="freeFilms">Бесплатные фильмы</button>
       </div>
     </details>
     <div id="searchMeta" class="hint small" role="status" aria-live="polite"></div>
     <div id="results"></div>
 
     <div id="queueWrap" class="hidden">
-      <h2>Queue</h2>
+      <h2>Очередь</h2>
       <div id="queue"></div>
-      <button type="button" id="playNext" class="hidden">Play next</button>
+      <button type="button" id="playNext" class="hidden">Следующее</button>
     </div>
 
-    <h2>Chat</h2>
-    <div id="chatLog" role="log" aria-label="Room chat"></div>
+    <h2>Чат</h2>
+    <div id="chatLog" role="log" aria-label="Чат комнаты"></div>
     <div class="row">
-      <input id="chatInput" type="text" maxlength="500" enterkeyhint="send" autocomplete="off" autocapitalize="sentences" placeholder="Message…" aria-label="Chat message">
-      <button type="button" id="chatSend">Send</button>
+      <input id="chatInput" type="text" maxlength="500" enterkeyhint="send" autocomplete="off" autocapitalize="sentences" placeholder="Сообщение…" aria-label="Сообщение в чат">
+      <button type="button" id="chatSend">Отправить</button>
     </div>
   </section>
 
-  <button type="button" id="libraryToggle" aria-expanded="false" aria-controls="libraryPanel">LIBRARY <span id="libraryCount"></span> <span id="libraryArrow">▸</span></button>
+  <button type="button" id="libraryToggle" aria-expanded="false" aria-controls="libraryPanel">БИБЛИОТЕКА <span id="libraryCount"></span> <span id="libraryArrow">▸</span></button>
   <div id="libraryPanel" class="hidden">
-    <p class="hint small">Playlist URL, text or file. Saved on this device.</p>
+    <p class="hint small">URL плейлиста, текст или файл. Сохраняется на этом устройстве.</p>
     <div class="row">
       <input id="libraryUrl" type="text" inputmode="url" enterkeyhint="go" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"
-             placeholder="Playlist or site URL…" aria-label="Playlist or site URL">
-      <button type="button" id="libraryAddUrl" class="primary">Add</button>
+             placeholder="URL плейлиста или сайта…" aria-label="URL плейлиста или сайта">
+      <button type="button" id="libraryAddUrl" class="primary">Добавить</button>
     </div>
-    <textarea id="libraryText" rows="3" placeholder="…or paste playlist text (#EXTM3U…) / stream links here" aria-label="Paste playlist text"></textarea>
+    <textarea id="libraryText" rows="3" placeholder="…или вставь текст плейлиста (#EXTM3U…) / ссылки на стримы" aria-label="Текст плейлиста"></textarea>
     <div class="row">
-      <button type="button" id="libraryAddText">Add text</button>
-      <label class="btnlink filebtn">Playlist file<input id="libraryFile" type="file" accept=".m3u,.m3u8,.txt,text/plain" class="hidden"></label>
-      <button type="button" id="libraryQueueAll">Queue all (50)</button>
-      <button type="button" id="libraryClear">Clear</button>
+      <button type="button" id="libraryAddText">Добавить текст</button>
+      <label class="btnlink filebtn">Файл плейлиста<input id="libraryFile" type="file" accept=".m3u,.m3u8,.txt,text/plain" class="hidden"></label>
+      <button type="button" id="libraryQueueAll">Всё в очередь (50)</button>
+      <button type="button" id="libraryClear">Очистить</button>
     </div>
     <div id="libraryMsg" class="msg" role="status" aria-live="polite"></div>
     <div class="row">
       <input id="librarySearch" type="text" inputmode="search" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"
-             placeholder="Search library…" aria-label="Search library">
+             placeholder="Поиск по библиотеке…" aria-label="Поиск по библиотеке">
     </div>
     <div id="libraryList"></div>
   </div>
 
-  <button type="button" id="hostingsToggle" aria-expanded="false" aria-controls="hostingsPanel">HOSTINGS (24) <span id="hostingsArrow">▸</span></button>
+  <button type="button" id="hostingsToggle" aria-expanded="false" aria-controls="hostingsPanel">ХОСТИНГИ (24) <span id="hostingsArrow">▸</span></button>
   <div id="hostingsPanel" class="hidden">
-    <div id="hostings" role="list" aria-label="Supported hostings"></div>
-    <p class="hint small">Tap a server to check it and switch source.</p>
+    <div id="hostings" role="list" aria-label="Поддерживаемые хостинги"></div>
+    <p class="hint small">Нажми сервер, чтобы проверить его и переключить источник.</p>
     <div id="hostingMsg" class="msg" role="status" aria-live="polite"></div>
-    <h2>Add source</h2>
-    <p class="hint small">Name + playlist/catalog URL. Saved on this device.</p>
+    <h2>Добавить источник</h2>
+    <p class="hint small">Готовые открытые каталоги — одно нажатие добавляет и загружает:</p>
+    <div id="presetSources" class="row smallrow"></div>
+    <p class="hint small">Или свой: имя + URL плейлиста/каталога. Сохраняется на этом устройстве.</p>
     <div class="row">
       <input id="customSourceName" type="text" maxlength="40" autocomplete="off" autocapitalize="words"
-             placeholder="Source name…" aria-label="Custom source name">
+             placeholder="Имя источника…" aria-label="Имя своего источника">
     </div>
     <div class="row">
       <input id="customSourceUrl" type="text" inputmode="url" enterkeyhint="go" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"
-             placeholder="Playlist or catalog URL…" aria-label="Custom source playlist or catalog URL">
-      <button type="button" id="customSourceAdd" class="primary">Add source</button>
+             placeholder="URL плейлиста или каталога…" aria-label="URL плейлиста или каталога своего источника">
+      <button type="button" id="customSourceAdd" class="primary">Добавить источник</button>
     </div>
   </div>
 </main>
 
-<footer>Utube · no account</footer>
+<footer>Utube · без аккаунта</footer>
 
 <script src="app.js" defer></script>
 </body>
