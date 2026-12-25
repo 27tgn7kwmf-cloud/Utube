@@ -32,7 +32,6 @@ button.on{border-color:var(--red);color:var(--red)}
 #playerBox iframe,#playerBox video,#ytBox,#ytBox iframe{position:absolute;inset:0;width:100%;height:100%;border:0;background:#000}
 #stageEmpty{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;color:var(--mut);padding:20px}
 #stageEmpty span{font-size:13px}
-#countdown{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.55);pointer-events:none;z-index:3}
 #countNum{font-size:88px;font-weight:800;color:#fff;text-shadow:0 2px 18px #000}
 #joinPill{position:absolute;top:8px;left:50%;transform:translateX(-50%);max-width:calc(100% - 16px);text-align:center;background:rgba(0,0,0,.75);border:1px solid var(--line);border-radius:4px;padding:5px 12px;font-size:13px;z-index:3;pointer-events:none}
 #nowTitle{margin:10px 0 2px;font-weight:600;overflow-wrap:anywhere}
@@ -205,3 +204,5 @@ details.more[open]>summary{display:inline-flex}
 #progressBar{background:linear-gradient(var(--line),var(--line)) center/100% 3px no-repeat;position:relative;border-radius:2px}
 #progressFill{height:3px;background:var(--red);width:0;border-radius:2px;pointer-events:none}
 #progressTime{font-family:var(--mono);font-size:11px;color:var(--mut);white-space:nowrap;font-variant-numeric:tabular-nums}
+
+#joinPill{pointer-events:none}

@@ -1,8 +1,8 @@
 "use strict";
 /* Utube — static watch-together aggregator.
    Frontend: static (private repo, deploy anywhere). Rooms: PeerJS public broker (WebRTC data channels)
-   with ntfy (EventSource subscribe + /api/publish relay) and MQTT-over-WSS fallback transports
-   when WebRTC cannot connect (NAT/firewall);
+   with ntfy (EventSource subscribe + /api/publish relay) as the second transport
+   when WebRTC cannot connect (NAT/firewall); both carry seq-numbered state,
    host is authoritative either way. Only server-side piece is the stateless
    /api/publish ntfy relay; no accounts, no secrets in this file. */
 
@@ -158,7 +158,7 @@ function embedUrl(v, opts) {
   opts = opts || {};
   const t = Math.max(0, Math.floor(opts.start || 0));
   const parent = opts.parent || "";
-  const ap = opts.autoplay === false ? 0 : 1; // paused/countdown embeds must not autoplay
+  const ap = opts.autoplay === false ? 0 : 1; // paused embeds must not autoplay
   switch (v.hosting) {
     case "youtube":
       if (opts.mirror) return `https://${opts.mirrorHost || MIRROR}/embed/${v.id}?autoplay=${ap}&start=${t}`;
@@ -399,19 +399,6 @@ const joinNextDelay = (attempt, elapsedMs) => attempt >= JOIN_ATTEMPTS ? 0 :
   Math.max(joinRetryDelay(attempt), attempt * JOIN_ATTEMPT_MS - Math.max(0, elapsedMs));
 const JOIN_DEADLINE_MS = JOIN_ATTEMPTS * JOIN_ATTEMPT_MS; // 30000
 
-/* MQTT fallback transport (pure parts): public brokers tried in order. The host
-   publishes retained state; guests publish actions/hello. Topics are per room
-   code — anyone who knows the code can read/write them, same trust model as
-   the PeerJS room id. No credentials exist to leak. */
-const MQTT_BROKERS = [
-  "wss://broker.emqx.io:8084/mqtt",
-  "wss://broker-cn.emqx.io:8084/mqtt",
-  "wss://test.mosquitto.org:8081/mqtt"
-];
-const mqttTopics = code => {
-  const base = "utube-room-" + String(code || "").trim().toUpperCase();
-  return {state: base + "/state", action: base + "/action", hello: base + "/hello"};
-};
 const makeActionId = (clientId, seq) => String(clientId) + ":" + seq;
 /* Host-side dedupe: the same guest action can arrive twice (QoS 1 redelivery,
    or both transports racing). check(id) returns true exactly once per id. */
@@ -425,15 +412,9 @@ function createActionDeduper(limit) {
     return true;
   }};
 }
-/* A retained state message can outlive its host. Fresh = host heartbeat
-   (every 5s) is plausibly live; stale state only joins after a second,
-   post-hello state message confirms the host is really there. */
-const mqttStateFresh = (msg, now) =>
-  !!(msg && msg.ts && Math.abs((now || Date.now()) - msg.ts) < 20000);
-
 /* ntfy transport (pure parts): subscribe via EventSource (allowed cross-site),
    publish via our own /api/publish relay (ntfy blocks browser publishing).
-   Topics mirror the MQTT shape; messages carry a kind field. */
+   Messages carry a kind field. */
 const ntfyTopics = code => {
   const base = "utube-room-" + String(code || "").trim().toUpperCase();
   return {state: base + "-state", action: base + "-action", hello: base + "-hello"};
@@ -452,8 +433,8 @@ function parseNtfyEnvelope(data) {
 if (typeof module !== "undefined") module.exports = {parseLink, embedUrl, extractUrl, HOSTINGS, parsePlaylist, extractStreamLinks,
   coreTitle, titleMatchScore, customSourceId, normalizeCustomSource, sanitizeCustomSources,
   bestTitleMatch, customEntryVideo, JOIN_ATTEMPTS, JOIN_ATTEMPT_MS, JOIN_DEADLINE_MS,
-  joinRetryDelay, joinNextDelay, MQTT_BROKERS, mqttTopics, makeActionId,
-  createActionDeduper, mqttStateFresh, ntfyTopics, parseNtfyEnvelope};
+  joinRetryDelay, joinNextDelay, makeActionId,
+  createActionDeduper, ntfyTopics, parseNtfyEnvelope};
 
 /* ---------- app (browser only) ---------- */
 if (typeof document !== "undefined") {
@@ -469,23 +450,24 @@ const TESTS = {
 };
 
 /* Room state. Host owns it; guests receive snapshots. */
-let S = null;            // {code, video, sources[], queue[], chat[], playing, anchorPos, anchorAt, countdownEnd, hostOnly}
+let S = null;            // {code, video, sources[], queue[], chat[], playing, anchorPos, anchorAt, hostOnly, seq, lastActionId}
 let me = {host:false, name:"guest-" + Math.random().toString(36).slice(2,6),
           id: Math.random().toString(36).slice(2,10)};
 let peer = null, conns = [], hostConn = null, peopleCount = 1;
-let transport = null;      // guest: "peer" | "ntfy" | "mqtt" once joined; host: null (serves all)
-let mqttCtl = null, mqttCode = ""; // active MQTT controller + its room code
-let mqttGuests = new Map();        // host: clientId -> {name, at} from hello heartbeats
+let transport = null;      // guest: which transport joined first; both stay live
 let ntfyCtl = null;                // {es, code, open} active ntfy EventSource
 let ntfyGuests = new Map();        // host: clientId -> {name, at} from hello heartbeats
-let hostNet = {peer:"connecting", mqtt:"connecting", ntfy:"connecting"}; // host transports
+let hostNet = {peer:"connecting", ntfy:"connecting"}; // host transports
 let actionSeq = 0;
+let lastSeq = -1;          // guest: highest host state seq applied; stale states are dropped
+let clockOffset = 0;       // guest: host clock minus guest clock (ms), estimated from state ts
+const pendingAcks = new Map(); // guest action id -> {action, tries, timer} until host echoes it
 const seenActions = createActionDeduper(500);
-let route = {adblock:false, vpn:false};
+let route = {adblock:false}; // one mirror route: Adblock and "VPN route" were the same branch
 let diag = {route:"—", player:"—", frame:"—", error:"none"};
 let ytPlayer = null, ytReady = false, appliedKey = "", ytLoadedId = "";
 let hlsPlayer = null, hlsSrc = "", hlsWaiters = []; // hls.js (MSE) instance + its src; "" = none attached
-let lastSeekAt = 0, lastHostSyncAt = 0, wasCountdown = false, pillUntil = 0;
+let lastSeekAt = 0, lastHostSyncAt = 0, pillUntil = 0;
 let sigChat = "", sigQueue = "", sigSources = "", lastGuestPlayAt = 0, lastTapAt = 0;
 let pendingStart = null;   // staged+started before PeerJS open; reapplied if room is recreated
 let roomReady = false;     // host: broker registration live, guests can join. guest: state received
@@ -493,7 +475,7 @@ let netGen = 0;            // bumped on every create/join/leave; stale Peer call
 let joinTimers = [];       // pending join retry/hello timers, cleared on success/leave
 let lastJoinCode = "";     // for the Retry join button
 let ytPendingPrime = null; // {id,pos} prime queued until YT API/player ready
-let ytPrimed = false, ytForcePlayUntil = 0, countdownHoldUntil = 0; // post-zero grace: seek settles, host must not adopt primed position
+let ytPrimed = false, ytForcePlayUntil = 0;
 let lastPauseAt = 0, prevPlaying = null; // manual-pause grace: host tick must not resurrect playback
 let playerLoadKey = "", playerLoadLabel = "Player", playerLoaded = false, playerRetried = false;
 let playerCheckTimer = 0, playerStallTimer = 0, playerNonce = 0, frameLoadedSrc = "";
@@ -526,12 +508,33 @@ const videoSourceName = v => (v && (v.sourceName || HOST_NAME[v.hosting])) || ""
 
 function freshState(code) {
   return {code, video:null, sources:[], queue:[], chat:[], playing:false,
-          anchorPos:0, anchorAt:Date.now(), countdownEnd:0, hostOnly:false};
+          anchorPos:0, anchorAt:Date.now(), hostOnly:false,
+          seq:0, lastActionId:""};
 }
 function roomPos(now) {
   if (!S) return 0;
-  if (S.countdownEnd && now < S.countdownEnd) return S.anchorPos;
-  return S.playing ? S.anchorPos + (now - Math.max(S.anchorAt, S.countdownEnd || 0)) / 1000 : S.anchorPos;
+  if (!me.host) now += clockOffset; // anchorAt is host-clock time
+  return S.playing ? S.anchorPos + (now - S.anchorAt) / 1000 : S.anchorPos;
+}
+/* Guest state acceptance, one rule for every transport: only a state with a
+   higher seq than the last applied one counts. Out-of-order or duplicated
+   delivery (Peer + ntfy racing, publish retries) can no longer resurrect a
+   pre-pause state. Also estimates host-guest clock offset from publish ts. */
+function acceptState(d) {
+  if (!d || !d.state || me.host) return false;
+  const seq = d.state.seq || 0;
+  if (seq && seq <= lastSeq) return false;
+  if (seq) lastSeq = seq;
+  if (d.ts) { const sample = d.ts - Date.now();
+    // transit delay only lowers the sample; keep the highest recent estimate
+    clockOffset = clockOffset === 0 ? sample : Math.max(sample, clockOffset - 100); }
+  S = d.state; peopleCount = d.people || peopleCount || 1;
+  if (S.lastActionId && pendingAcks.has(S.lastActionId)) {
+    clearTimeout(pendingAcks.get(S.lastActionId).timer);
+    pendingAcks.delete(S.lastActionId);
+  }
+  renderAll();
+  return true;
 }
 function setDiag(patch) {
   Object.assign(diag, patch);
@@ -548,10 +551,10 @@ function makeCode() {
 }
 let broadcastRepeatTimer = null;
 function broadcast() {
-  if (!me.host) return;
-  const msg = {type:"state", state:S, people:peopleCount};
+  if (!me.host || !S) return;
+  S.seq = (S.seq || 0) + 1;
+  const msg = {type:"state", state:S, people:peopleCount, ts:Date.now()};
   conns.forEach(c => { try { c.send(msg); } catch {} });
-  mqttPublishState(); // retained, throttled; no-op when MQTT is down
   const pub = ntfyPublishState(); // via /api/publish relay, throttled
   // Repeat only when the relay publish FAILED: unconditional repeats got
   // the shared relay IP rate-limited by ntfy (429) and guests could not join.
@@ -563,36 +566,54 @@ function broadcast() {
     }, 2500);
   });
 }
-function recountPeople() { // host: self + direct + fallback guests (union by id)
-  const ids = new Set([...mqttGuests.keys(), ...ntfyGuests.keys()]);
-  peopleCount = 1 + conns.filter(c => c.open).length + ids.size;
+function recountPeople() { // host: self + ntfy guests; Peer-only guests hello via ntfy too
+  peopleCount = 1 + ntfyGuests.size;
   renderPeople();
 }
 function receiveGuestAction(action, from, id) { // host entry point, both transports
-  if (!action || !seenActions.check(id)) return; // duplicate delivery: apply once
+  if (!action) return;
+  if (!seenActions.check(id)) { // duplicate = guest never saw the ack echo: resend state
+    if (id && S) { S.lastActionId = id; broadcast(); }
+    return;
+  }
+  if (id && S) S.lastActionId = id; // echoed in the state applyAction broadcasts
   applyAction(action, false, from);
+}
+function sendActionRaw(id, action) { // both transports; host dedupes by id
+  let sent = false;
+  if (hostConn && hostConn.open) {
+    try { hostConn.send({type:"action", id, action, from:me.name}); sent = true; } catch {}
+  }
+  if (ntfyCtl && ntfyCtl.code) {
+    ntfyPublish(ntfyTopics(ntfyCtl.code).action,
+      {kind:"action", id, action, from:me.name, fromId:me.id}, 0);
+    sent = true;
+  }
+  return sent;
 }
 function sendAction(action) {
   if (me.host) { applyAction(action, true); return; }
   if (S && S.hostOnly && action.type !== "chat" && action.type !== "title") {
     note("Режим только хоста — управлять воспроизведением может только хост."); return;
   }
+  // Optimistic local apply: guest UI reacts at once; host state confirms
+  // or corrects it. Seq gating stops a stale pre-action state undoing it
+  // permanently, and the ack retry below guarantees the host receives it.
+  if (["pause","start","seek"].includes(action.type)) applyAction(action, false, me.name);
   const id = makeActionId(me.id, ++actionSeq);
-  if (transport === "ntfy" && ntfyCtl) {
-    ntfyPublish(ntfyTopics(ntfyCtl.code).action,
-      {kind:"action", id, action, from:me.name, fromId:me.id});
-  } else if (transport === "mqtt" && mqttCtl && mqttCtl.connected()) {
-    mqttCtl.publish(mqttTopics(mqttCode).action,
-      JSON.stringify({id, action, from:me.name}), {qos:1});
-  } else if (hostConn && hostConn.open) {
-    hostConn.send({type:"action", id, action, from:me.name});
-  } else if (ntfyCtl && ntfyCtl.open) {
-    ntfyPublish(ntfyTopics(ntfyCtl.code).action,
-      {kind:"action", id, action, from:me.name, fromId:me.id});
-  } else if (mqttCtl && mqttCtl.connected()) {
-    mqttCtl.publish(mqttTopics(mqttCode).action,
-      JSON.stringify({id, action, from:me.name}), {qos:1});
-  } else note("Ещё нет соединения с хостом — действие не отправлено.");
+  if (!sendActionRaw(id, action)) {
+    note("Ещё нет соединения с хостом — действие не отправлено."); return;
+  }
+  const entry = {action, tries:0, timer:null};
+  pendingAcks.set(id, entry);
+  const retry = () => {
+    if (!pendingAcks.has(id)) return;
+    if (++entry.tries > 4) { pendingAcks.delete(id);
+      note("Хост не подтвердил действие — проверь соединение и повтори."); return; }
+    sendActionRaw(id, action);
+    entry.timer = setTimeout(retry, 2500);
+  };
+  entry.timer = setTimeout(retry, 2500);
 }
 function setNetStatus(kind, text) { // kind: connecting | ready | error | "" (hidden text)
   roomReady = kind === "ready";
@@ -621,232 +642,108 @@ function loadPeer(cb) {
                       "https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"],
                      () => typeof Peer !== "undefined", cb);
 }
-/* ---------- MQTT fallback transport ----------
-   WebRTC data channels fail outright behind some NATs/firewalls: the guest
-   retries forever and never joins. MQTT over secure WebSocket is plain
-   outbound WSS, so it connects where WebRTC cannot. Host serves both
-   transports at once; a guest uses PeerJS first and falls back to MQTT. */
-let mqttWaiters = [];
-function loadMqtt(cb) { // CDN fallback: jsdelivr -> unpkg, like loadPeer
-  if (typeof mqtt !== "undefined") return cb(true);
-  mqttWaiters.push(cb);
-  if (mqttWaiters.length > 1) return;
-  loadScriptFallback(["https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js",
-                      "https://unpkg.com/mqtt@5.10.1/dist/mqtt.min.js"],
-                     () => typeof mqtt !== "undefined", ok => {
-    const waiters = mqttWaiters; mqttWaiters = [];
-    waiters.forEach(w => w(ok));
-  });
-}
-/* Broker-cycling MQTT client. Tries MQTT_BROKERS in order; a broker that
-   connected before gets two same-broker retries on drop, then the next one.
-   handlers: onConnect(client, broker), onMessage(topic, msg, raw),
-   onStatus(kind, broker) kind: connecting|ready|down|failed, will() optional. */
-function startMqtt(code, gen, handlers) {
-  let stopped = false, idx = 0, client = null, broker = "", connected = false;
-  let connectTimer = null, retryTimer = null, drops = 0;
-  const ctl = {
-    client: () => client,
-    connected: () => !!(connected && client),
-    broker: () => broker,
-    publish(topic, payload, opts) {
-      if (!ctl.connected()) return false;
-      try { client.publish(topic, payload, opts || {}); return true; } catch { return false; }
-    },
-    nextBroker() { // guest: connected but no host here — try the next broker
-      if (stopped) return;
-      const c = client; client = null; connected = false; drops = 0;
-      clearTimeout(connectTimer); clearTimeout(retryTimer);
-      try { c && c.end(true); } catch {}
-      idx++; attempt();
-    },
-    stop(graceful) {
-      stopped = true;
-      clearTimeout(connectTimer); clearTimeout(retryTimer);
-      const c = client; client = null; connected = false;
-      if (c) { try { c.end(!graceful); } catch {}
-        if (graceful) setTimeout(() => { try { c.end(true); } catch {} }, 2000); }
-    }
-  };
-  function attempt() {
-    if (stopped || gen !== netGen) return;
-    broker = MQTT_BROKERS[idx % MQTT_BROKERS.length];
-    handlers.onStatus("connecting", broker);
-    let c;
-    try {
-      c = mqtt.connect(broker, {
-        clientId: "utube-" + me.id + "-" + Math.random().toString(36).slice(2, 8),
-        clean: true, reconnectPeriod: 0, connectTimeout: 6000, keepalive: 30,
-        will: handlers.will ? handlers.will() : undefined
-      });
-    } catch { idx++; retryTimer = setTimeout(attempt, 600); return; }
-    client = c; connected = false;
-    let downDone = false;
-    connectTimer = setTimeout(() => { if (!connected) down(false); }, 7000);
-    c.on("connect", () => {
-      if (stopped || client !== c || gen !== netGen) return;
-      connected = true; drops = 0; clearTimeout(connectTimer);
-      handlers.onStatus("ready", broker);
-      handlers.onConnect(c, broker);
-    });
-    c.on("message", (topic, payload) => {
-      if (stopped || client !== c || gen !== netGen) return;
-      const raw = payload ? payload.toString() : "";
-      let msg = null;
-      if (raw) { try { msg = JSON.parse(raw); } catch {} }
-      handlers.onMessage(topic, msg, raw);
-    });
-    function down(wasConnected) {
-      if (downDone || stopped || client !== c) return;
-      downDone = true; connected = false; clearTimeout(connectTimer);
-      handlers.onStatus("down", broker);
-      drops++;
-      // never connected here: move on. Dropped after connecting: retry the
-      // same broker twice (host/guests are probably still on it), then move.
-      if (!wasConnected || drops > 2) idx++;
-      retryTimer = setTimeout(attempt, wasConnected ? 2000 : 600);
-      try { c.end(true); } catch {}
-      if (client === c) client = null;
-    }
-    c.on("close", () => down(connected));
-    c.on("error", () => { if (!connected) down(false); }); // close follows when connected
-  }
-  loadMqtt(ok => {
-    if (stopped || gen !== netGen) return;
-    if (!ok) { handlers.onStatus("failed", ""); return; }
-    attempt();
-  });
-  return ctl;
-}
-function stopMqtt(clearRetained) {
-  if (!mqttCtl) return;
-  const ctl = mqttCtl, code = mqttCode;
-  mqttCtl = null; mqttCode = "";
-  if (clearRetained && ctl.connected())
-    ctl.publish(mqttTopics(code).state, "", {qos:1, retain:true});
-  ctl.stop(!!clearRetained);
-}
-/* Host: retained state publish, throttled (leading + trailing, 250ms). */
-let mqttPubAt = 0, mqttPubTimer = null;
-function mqttPublishState(force) {
-  if (!me.host || !S || !mqttCtl || !mqttCtl.connected() || mqttCode !== S.code) return;
-  const now = Date.now();
-  if (!force && now - mqttPubAt < 250) {
-    if (!mqttPubTimer) mqttPubTimer = setTimeout(() => {
-      mqttPubTimer = null; mqttPublishState(true);
-    }, 250 - (now - mqttPubAt));
-    return;
-  }
-  mqttPubAt = now;
-  mqttCtl.publish(mqttTopics(S.code).state, JSON.stringify(
-    {type:"state", state:S, people:peopleCount, hostId:me.id, ts:now}),
-    {qos:1, retain:true});
-}
-function renderHostNet() { // honest combined status: ready if any transport is
-  if (!me.host) return;
-  const ready = ["peer","ntfy","mqtt"].filter(k => hostNet[k] === "ready");
-  if (ready.length)
-    setNetStatus("ready", "● онлайн · " +
-      ready.map(k => k === "peer" ? "direct" : k).join(" + "));
-  else if (hostNet.peer === "error" && hostNet.mqtt === "error" && hostNet.ntfy === "error")
+function renderHostNet() { // ready only when a guest can actually reach us:
+  if (!me.host) return;       // ntfy publish health is the honest signal, Peer is a bonus
+  if (hostNet.ntfy === "ready" || hostNet.peer === "ready")
+    setNetStatus("ready", "● онлайн — можно звать гостей");
+  else if (hostNet.peer === "error" && hostNet.ntfy === "error")
     setNetStatus("error", "● офлайн · только локальное воспроизведение");
   else setNetStatus("connecting", "● подключение…");
 }
-let mqttHeartbeat = null;
-function startHostMqtt(code, gen) {
-  const topics = mqttTopics(code);
-  mqttCode = code;
-  mqttCtl = startMqtt(code, gen, {
-    will: () => ({topic: topics.state, payload: "", qos:1, retain:true}),
-    onStatus(kind) {
-      if (gen !== netGen || !me.host) return;
-      hostNet.mqtt = kind === "ready" ? "ready" : kind === "failed" ? "error" : "connecting";
-      renderHostNet();
-    },
-    onConnect(c) {
-      c.subscribe([topics.action, topics.hello], {qos:1});
-      mqttPublishState(true);
-      clearInterval(mqttHeartbeat);
-      mqttHeartbeat = setInterval(() => { // fresh retained ts + presence expiry
-        if (gen !== netGen || !me.host) { clearInterval(mqttHeartbeat); return; }
-        const cutoff = Date.now() - 30000;
-        let changed = false;
-        mqttGuests.forEach((g, id) => { if (g.at < cutoff) { mqttGuests.delete(id); changed = true; } });
-        if (changed) { recountPeople(); broadcast(); }
-        mqttPublishState(true);
-      }, 5000);
-    },
-    onMessage(topic, msg) {
-      if (gen !== netGen || !me.host || !msg) return;
-      if (topic === topics.action) receiveGuestAction(msg.action, msg.from, msg.id);
-      else if (topic === topics.hello && msg.id && msg.id !== me.id) {
-        if (msg.bye) { if (mqttGuests.delete(msg.id)) { recountPeople(); broadcast(); } }
-        else {
-          const isNew = !mqttGuests.has(msg.id);
-          mqttGuests.set(msg.id, {name: String(msg.name || "guest").slice(0, 40), at: Date.now()});
-          if (isNew) recountPeople();
-          mqttPublishState(true); // answer hello with current state at once
-          if (isNew) broadcast();
-        }
-      }
-    }
-  });
-}
 /* ---------- ntfy transport ----------
-   Primary fallback: subscribe with EventSource (ntfy allows cross-site
-   subscribing), publish through our Vercel relay /api/publish (ntfy blocks
-   cross-site browser publishing). Plain HTTPS both ways — no NAT, no
-   WebSocket ports, works where PeerJS and MQTT brokers do not. */
+   Plain HTTPS both ways — no NAT, no WebSocket ports, works where PeerJS
+   does not. ntfy.sh blocks direct browser publishing (403) and its free
+   quota is 250 msgs/day per IP, so publishing through the shared Vercel
+   relay IP rate-limited every room at once (429). Community instances
+   below allow direct browser publish (CORS *, verified 2026-12-25), so
+   each user publishes from their own IP to both; seq gating dedupes.
+   The relay remains a last fallback if both instances are unreachable. */
+const NTFY_HOSTS = ["ntfy.adminforge.de", "ntfy.mzte.de"];
 let ntfyPubAt = 0, ntfyPubTimer = null, ntfyHostHeartbeat = null, ntfyGuestHeartbeat = null;
-function ntfyPublish(topic, obj) { // -> Promise<boolean>
-  return fetch("/api/publish", {method:"POST", keepalive:true,
-    headers:{"Content-Type":"application/json"},
-    body: JSON.stringify({topic, message: JSON.stringify(obj)})})
+function ntfyPublish(topic, obj, retries) { // -> Promise<boolean>
+  const message = JSON.stringify(obj);
+  const direct = host => fetch("https://" + host + "/" + topic,
+    {method:"POST", keepalive:true, headers:{"Content-Type":"text/plain"}, body:message})
     .then(r => r.ok).catch(() => false);
+  const relay = () => fetch("/api/publish", {method:"POST", keepalive:true,
+    headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({topic, message})}).then(r => r.ok).catch(() => false);
+  const once = () => Promise.all(NTFY_HOSTS.map(direct))
+    .then(rs => rs.some(Boolean) || relay());
+  const attempt = left => once().then(ok => ok || left <= 0 ? ok :
+    new Promise(done => setTimeout(() => attempt(left - 1).then(done),
+      1500 + Math.random() * 1500)));
+  return attempt(retries === undefined ? 1 : retries);
 }
 function ntfySubscribe(topics, gen, onMsg, onOpen, onErr) {
-  let es;
-  try { es = new EventSource("https://ntfy.sh/" + topics.join(",") + "/sse"); }
-  catch { if (onErr) onErr(); return null; }
-  es.onopen = () => { if (gen === netGen && onOpen) onOpen(); };
-  es.onmessage = e => {
-    if (gen !== netGen) return;
-    const msg = parseNtfyEnvelope(e.data);
-    if (msg) onMsg(msg);
-  };
-  es.onerror = () => { if (gen === netGen && onErr) onErr(); }; // EventSource auto-reconnects
-  return es;
+  const ess = [];
+  for (const host of NTFY_HOSTS) {
+    let es;
+    try { es = new EventSource("https://" + host + "/" + topics.join(",") + "/sse"); }
+    catch { continue; }
+    es.onopen = () => { if (gen === netGen && onOpen) onOpen(); };
+    es.onmessage = e => {
+      if (gen !== netGen) return;
+      const msg = parseNtfyEnvelope(e.data);
+      if (msg) onMsg(msg);
+    };
+    es.onerror = () => { if (gen === netGen && onErr) onErr(); }; // EventSource auto-reconnects
+    ess.push(es);
+  }
+  if (!ess.length && onErr) onErr();
+  return ess.length ? ess : null;
+}
+/* Latest cached state across instances, by seq then ts. */
+function ntfyPollState(topic, code) {
+  const one = host => fetch("https://" + host + "/" + topic + "/json?poll=1&since=90s")
+    .then(r => r.ok ? r.text() : "").catch(() => "");
+  return Promise.all(NTFY_HOSTS.map(one)).then(texts => {
+    let latest = null;
+    texts.forEach(text => text.split("\n").forEach(line => {
+      const m = line.trim() && parseNtfyEnvelope(line);
+      if (m && m.kind === "state" && m.state && m.state.code === code && m.hostId !== me.id &&
+          (!latest || (m.state.seq || 0) > (latest.state.seq || 0) ||
+           ((m.state.seq || 0) === (latest.state.seq || 0) && (m.ts || 0) > (latest.ts || 0))))
+        latest = m;
+    }));
+    return latest;
+  });
 }
 function stopNtfy() {
   clearInterval(ntfyHostHeartbeat); clearInterval(ntfyGuestHeartbeat);
   clearTimeout(ntfyPubTimer); ntfyPubTimer = null;
-  if (ntfyCtl) { try { ntfyCtl.es.close(); } catch {} ntfyCtl = null; }
+  if (ntfyCtl) { (ntfyCtl.es || []).forEach(es => { try { es.close(); } catch {} }); ntfyCtl = null; }
 }
 function guestNtfyBye() {
   if (ntfyCtl) ntfyPublish(ntfyTopics(ntfyCtl.code).hello,
     {kind:"hello", id:me.id, bye:true});
   stopNtfy();
 }
-function ntfyPublishState(force) { // host state, throttled like MQTT's
-  if (!me.host || !S || !ntfyCtl || ntfyCtl.code !== S.code) return;
+let ntfyPubInFlight = false, ntfyPubDirty = false;
+function ntfyPublishState(force) { // host state: single-flight, coalesced to latest
+  if (!me.host || !S || !ntfyCtl || ntfyCtl.code !== S.code) return Promise.resolve(false);
+  if (ntfyPubInFlight) { ntfyPubDirty = true; return Promise.resolve(true); }
   const now = Date.now();
-  if (!force && now - ntfyPubAt < 250) {
+  if (!force && now - ntfyPubAt < 700) {
     if (!ntfyPubTimer) ntfyPubTimer = setTimeout(() => {
       ntfyPubTimer = null; ntfyPublishState(true);
-    }, 250 - (now - ntfyPubAt));
-    return;
+    }, 700 - (now - ntfyPubAt));
+    return Promise.resolve(true);
   }
-  ntfyPubAt = now;
+  ntfyPubAt = now; ntfyPubInFlight = true;
   let state = S;
   if (JSON.stringify(S).length > 18000) // relay caps messages at 20000 chars
     state = {...S, chat:(S.chat || []).slice(-20), queue:(S.queue || []).slice(0, 20)};
   return ntfyPublish(ntfyTopics(S.code).state,
     {kind:"state", state, people:peopleCount, hostId:me.id, ts:now})
     .then(ok => {
-      if (!me.host || !S) return;
-      const was = hostNet.ntfy;
-      hostNet.ntfy = ok ? "ready" : "error";
-      if (was !== hostNet.ntfy) renderHostNet();
+      ntfyPubInFlight = false;
+      if (me.host && S) {
+        const was = hostNet.ntfy;
+        hostNet.ntfy = ok ? "ready" : "error";
+        if (was !== hostNet.ntfy) renderHostNet();
+      }
+      if (ntfyPubDirty) { ntfyPubDirty = false; ntfyPublishState(true); }
       return ok;
     });
 }
@@ -860,11 +757,17 @@ function startHostNtfy(code, gen) {
     else if (msg.kind === "hello" && msg.id) {
       if (msg.bye) { if (ntfyGuests.delete(msg.id)) { recountPeople(); broadcast(); } }
       else {
-        const isNew = !ntfyGuests.has(msg.id);
-        ntfyGuests.set(msg.id, {name:String(msg.name || "guest").slice(0, 40), at:Date.now()});
-        if (isNew) recountPeople();
-        ntfyPublishState(true); // answer hello with current state at once
-        if (isNew) broadcast();
+        const prev = ntfyGuests.get(msg.id);
+        const isNew = !prev;
+        ntfyGuests.set(msg.id, {name:String(msg.name || "guest").slice(0, 40),
+          at:Date.now(), answeredAt: prev ? prev.answeredAt : 0});
+        if (isNew) { recountPeople(); broadcast(); }
+        else if (Date.now() - (prev.answeredAt || 0) > 15000) {
+          // guest may have missed state; answering every 15s hello from every
+          // guest is what rate-limited the shared relay IP
+          ntfyGuests.get(msg.id).answeredAt = Date.now();
+          ntfyPublishState(true);
+        }
       }
     }
   }, () => { ctl.open = true; ntfyPublishState(true); },
@@ -873,11 +776,11 @@ function startHostNtfy(code, gen) {
   clearInterval(ntfyHostHeartbeat);
   ntfyHostHeartbeat = setInterval(() => { // fresh state ts + presence expiry
     if (gen !== netGen || !me.host) { clearInterval(ntfyHostHeartbeat); return; }
-    const cutoff = Date.now() - 30000;
+    const cutoff = Date.now() - 75000;
     let changed = false;
     ntfyGuests.forEach((g, id) => { if (g.at < cutoff) { ntfyGuests.delete(id); changed = true; } });
     if (changed) { recountPeople(); broadcast(); }
-    ntfyPublishState(true);
+    else if (Date.now() - ntfyPubAt > 45000) ntfyPublishState(true);
   }, 20000);
 }
 function createRoom(code, then) {
@@ -885,21 +788,21 @@ function createRoom(code, then) {
   const explicit = !!code;
   code = code || makeCode();
   const gen = ++netGen; clearJoinTimers();
-  stopMqtt(me.host); clearInterval(mqttHeartbeat); stopNtfy(); // old room
-  me.host = true; transport = null; mqttGuests.clear(); ntfyGuests.clear();
+  stopNtfy(); // old room
+  me.host = true; transport = null; ntfyGuests.clear();
+  lastSeq = -1; clockOffset = 0; pendingAcks.forEach(e => clearTimeout(e.timer)); pendingAcks.clear();
   S = freshState(code); conns = []; hostConn = null; peopleCount = 1;
-  hostNet = {peer:"connecting", mqtt:"connecting", ntfy:"connecting"};
+  hostNet = {peer:"connecting", ntfy:"connecting"};
   enterRoomUI();
   renderHostNet();
   startHostNtfy(code, gen); // primary fallback alongside PeerJS
-  startHostMqtt(code, gen); // second fallback
   let thenDone = false;
   const finish = () => { if (!thenDone) { thenDone = true; then && then(); } };
   loadPeer(ok => {
     if (gen !== netGen) return;
     if (!ok) { hostNet.peer = "error"; renderHostNet();
-      if (hostNet.ntfy !== "ready" && hostNet.mqtt !== "ready")
-        note("PeerJS не загрузился — гости всё равно могут войти через запасные ntfy/MQTT.");
+      if (hostNet.ntfy !== "ready")
+        note("PeerJS не загрузился — гости всё равно могут войти через ntfy.");
       finish(); return; }
     let regAttempt = 0, everOpen = false, reregisterPending = false;
     const register = () => {
@@ -921,12 +824,12 @@ function createRoom(code, then) {
         if (!conns.includes(c)) conns.push(c);
         const recount = recountPeople;
         c.on("open", () => { recount();
-          try { c.send({type:"state", state:S, people:peopleCount}); } catch {} broadcast(); });
+          try { c.send({type:"state", state:S, people:peopleCount, ts:Date.now()}); } catch {} broadcast(); });
         c.on("data", d => {
           if (gen !== netGen) return;
           if (d.type === "action") receiveGuestAction(d.action, d.from, d.id);
-          if (d.type === "hello") { recount();
-            try { c.send({type:"state", state:S, people:peopleCount}); } catch {} broadcast(); }
+          if (d.type === "hello") {
+            try { c.send({type:"state", state:S, people:peopleCount, ts:Date.now()}); } catch {} }
         });
         c.on("close", () => { conns = conns.filter(x => x !== c); recount(); broadcast(); });
         c.on("error", () => { conns = conns.filter(x => x !== c); recount(); });
@@ -969,7 +872,7 @@ function createRoom(code, then) {
       reregisterPending = true;
       if (regAttempt >= 6) {
         hostNet.peer = "error"; renderHostNet();
-        if (hostNet.ntfy !== "ready" && hostNet.mqtt !== "ready")
+        if (hostNet.ntfy !== "ready")
           note("Сеть комнаты: " + why + " — гости не смогут войти, локальное воспроизведение работает.");
         finish(); return;
       }
@@ -993,9 +896,9 @@ function joinRoom(code, opts) {
   if (!/^[A-Z0-9]{4,8}$/.test(code)) { lobbyMsg("Код комнаты выглядит неверно."); return; }
   const rejoin = !!(opts && opts.rejoin && S && S.code === code);
   const gen = ++netGen; clearJoinTimers();
-  if (me.host) { stopMqtt(true); stopNtfy(); } else { guestMqttBye(); guestNtfyBye(); }
-  clearInterval(mqttHeartbeat);
+  if (me.host) stopNtfy(); else guestNtfyBye();
   me.host = false; transport = null; lastJoinCode = code;
+  lastSeq = -1; clockOffset = 0; pendingAcks.forEach(e => clearTimeout(e.timer)); pendingAcks.clear();
   if (!rejoin) { S = null; peopleCount = 1; stopAllPlayers(); appliedKey = ""; }
   try { peer && peer.destroy(); } catch {} peer = null; hostConn = null; conns = [];
   $("joinCode").value = code;
@@ -1003,32 +906,32 @@ function joinRoom(code, opts) {
   const status = t => { if (rejoin) setNetStatus("connecting", "● " + t); else lobbyMsg(t); };
   status("Входим в комнату " + code + "…");
   const startedAt = Date.now();
-  let joined = false, peerExhausted = false, mqttExhausted = false, mqttStarted = false;
+  let joined = false, peerExhausted = false;
   let ntfyExhausted = false, sawStaleNtfy = false;
-  let brokerWaitTimer = null, sawStaleState = false, lastStateAt = 0, lastStateTs = 0, brokerWaits = 0;
+  let brokerWaitTimer = null, lastStateAt = 0, lastStateTs = 0;
   const succeed = (d, via) => {
     if (gen !== netGen || joined) return;
     joined = true; transport = via; lastStateAt = Date.now(); lastStateTs = d.ts || 0;
     clearJoinTimers(); clearTimeout(brokerWaitTimer);
-    if (via !== "mqtt") guestMqttBye();            // drop losing fallbacks
-    if (via !== "ntfy") guestNtfyBye();
-    if (via !== "peer") { try { peer && peer.destroy(); } catch {} peer = null; hostConn = null; }
+    // Keep BOTH transports alive: seq gating makes duplicate delivery harmless,
+    // and killing the loser is what made actions vanish when the winner died.
     lobbyMsg(""); $("joinRetry").classList.add("hidden");
     const first = !S;
-    S = d.state; peopleCount = d.people || 1;
+    acceptState(d);
     if (first && S.playing) pillUntil = Date.now() + 10000;
     if (first) enterRoomUI();
-    setNetStatus("ready", "● подключено · " + (via === "peer" ? "direct" : via));
+    setNetStatus("ready", "● подключено");
     note(""); renderAll();
   };
   const giveUp = why => {
     if (gen !== netGen || joined) return;
-    clearJoinTimers(); clearTimeout(brokerWaitTimer); clearInterval(mqttHeartbeat);
-    guestMqttBye(); guestNtfyBye();
+    netGen++; // kill the pollJoin chain too, or it hello-publishes forever
+    clearJoinTimers(); clearTimeout(brokerWaitTimer);
+    guestNtfyBye();
     try { peer && peer.destroy(); } catch {} peer = null; hostConn = null;
     const secs = Math.round((Date.now() - startedAt) / 1000);
     const msg = "Не удалось войти в комнату " + code + " за " + secs + "с (" + why + "). " +
-      "Пробовали прямое соединение (" + JOIN_ATTEMPTS + " попыток), запасной ntfy и запасной MQTT. " +
+      "Пробовали прямое соединение (" + JOIN_ATTEMPTS + " попыток) и запасной ntfy. " +
       "Хост может быть офлайн или код неверный. Попроси хоста держать комнату открытой " +
       "пока не покажет «онлайн», потом повтори.";
     if (rejoin) { setNetStatus("error", "● отключено от хоста — не удалось вернуться в комнату " + code);
@@ -1036,10 +939,10 @@ function joinRoom(code, opts) {
     else lobbyMsg(msg);
     $("joinRetry").classList.remove("hidden");
   };
-  const maybeGiveUp = why => { if (peerExhausted && mqttExhausted && ntfyExhausted) giveUp(why); };
+  const maybeGiveUp = why => { if (peerExhausted && ntfyExhausted) giveUp(why); };
   joinTimer(() => giveUp("время вышло"), 65000); // overall cap, all transports
-  /* ntfy fallback: starts immediately, in parallel with PeerJS — plain HTTPS
-     subscribe + relay publish, so it usually wins where WebRTC cannot. */
+  /* ntfy: starts immediately, in parallel with PeerJS — plain HTTPS both
+     ways, so it usually wins where WebRTC cannot. */
   const startGuestNtfy = () => {
     if (gen !== netGen || joined) return;
     const topics = ntfyTopics(code);
@@ -1051,15 +954,14 @@ function joinRoom(code, opts) {
       if (msg.kind !== "state" || !msg.state || msg.state.code !== code) return;
       if (msg.hostId === me.id) return;
       if (!joined) {
-        if (!mqttStateFresh(msg) && Date.now() - (msg.ts || 0) >= 120000 && !sawStaleNtfy) {
+        if (Date.now() - (msg.ts || 0) >= 120000 && !sawStaleNtfy) {
           sawStaleNtfy = true; hello(); // confirm host is live, not a cached state
           status("Входим в комнату " + code + "… комната найдена через ntfy, проверяем, что хост на месте…");
           return;
         }
         succeed(msg, "ntfy");
-      } else if (transport === "ntfy") {
+      } else if (acceptState(msg)) {
         lastStateAt = Date.now(); lastStateTs = msg.ts || lastStateTs;
-        S = msg.state; peopleCount = msg.people || 1; renderAll();
       }
     }, () => {
       ctl.open = true; hello();
@@ -1067,144 +969,56 @@ function joinRoom(code, opts) {
       ntfyGuestHeartbeat = setInterval(() => {
         if (gen !== netGen) { clearInterval(ntfyGuestHeartbeat); return; }
         hello(); // presence for the host's people count
-        if (joined && transport === "ntfy" && Date.now() - lastStateAt > 12000) {
-          // EventSource can stall (background tab): poll ntfy's cache directly
+        if (joined && Date.now() - lastStateAt > 12000) {
+          // EventSource can stall (background tab): poll the cache directly
           // so a state change still lands instead of waiting for rejoin.
-          fetch("https://ntfy.sh/" + topics.state + "/json?poll=1&since=90s")
-            .then(r => r.ok ? r.text() : "")
-            .then(text => {
-              if (gen !== netGen || !joined || transport !== "ntfy") return;
-              let latest = null;
-              text.split("\n").forEach(line => {
-                const m = line.trim() && parseNtfyEnvelope(line);
-                if (m && m.kind === "state" && m.state && m.state.code === code &&
-                    m.hostId !== me.id && (m.ts || 0) > lastStateTs) latest = m;
-              });
-              if (latest) { lastStateAt = Date.now(); lastStateTs = latest.ts;
-                S = latest.state; peopleCount = latest.people || 1; renderAll(); }
-            }).catch(() => {});
+          ntfyPollState(topics.state, code).then(latest => {
+            if (gen !== netGen || !joined) return;
+            if (latest && acceptState(latest)) { lastStateAt = Date.now(); lastStateTs = latest.ts; }
+          });
         }
-        if (joined && transport === "ntfy" && Date.now() - lastStateAt > 60000) {
+        if (joined && Date.now() - lastStateAt > 120000) {
           clearInterval(ntfyGuestHeartbeat);
           setNetStatus("error", "● хост отключился — переподключаемся…");
           note("Хост отключился. Твой плеер сохраняет позицию; возвращаемся в комнату " + code + "…");
           joinRoom(code, {rejoin:true});
         }
       }, 15000);
-      if (joined && transport === "ntfy")
-        setNetStatus("ready", "● подключено · ntfy");
+      if (joined) setNetStatus("ready", "● подключено");
     }, () => { ctl.open = false; });
     if (!ctl.es) { ntfyExhausted = true; maybeGiveUp("ntfy unavailable"); return; }
     // While joining, poll ntfy's cache every 4s and re-hello: EventSource
     // alone missed host state when relay publishes were rate-limited, and
     // the 15s presence hello was too slow to trigger a fresh host answer.
     const pollJoin = () => {
-      if (gen !== netGen || joined) return;
-      hello();
-      fetch("https://ntfy.sh/" + topics.state + "/json?poll=1&since=90s")
-        .then(r => r.ok ? r.text() : "")
-        .then(text => {
-          if (gen !== netGen || joined) return;
-          let latest = null;
-          text.split("\n").forEach(line => {
-            const m = line.trim() && parseNtfyEnvelope(line);
-            if (m && m.kind === "state" && m.state && m.state.code === code &&
-                m.hostId !== me.id && (m.ts || 0) >= (latest ? latest.ts || 0 : 0)) latest = m;
-          });
+      if (gen !== netGen) return;
+      if (!joined) hello();
+      ntfyPollState(topics.state, code).then(latest => {
+          if (gen !== netGen) return;
+          if (joined && latest && acceptState(latest)) {
+            lastStateAt = Date.now(); lastStateTs = latest.ts || lastStateTs;
+            return;
+          }
+          if (joined) return;
           // Accept cached state up to 2min old: roomPos extrapolates from
           // the anchor, so position is still right; host-gone logic covers
-          // a truly dead host. Fresh-only join timed out when relay
-          // publishes were rate-limited after the first successful one.
+          // a truly dead host.
           if (latest && Date.now() - (latest.ts || 0) < 120000) succeed(latest, "ntfy");
-        }).catch(() => {});
-      joinTimer(pollJoin, 4000);
+        });
+      setTimeout(pollJoin, joined ? 8000 : 4000);
     };
-    joinTimer(pollJoin, 2000);
+    setTimeout(pollJoin, 2000);
     joinTimer(() => { // no host state via ntfy in 40s: this path is exhausted
       if (gen === netGen && !joined) { ntfyExhausted = true; maybeGiveUp("host not found via ntfy"); }
     }, 40000);
   };
   startGuestNtfy();
-  /* MQTT fallback: starts if PeerJS has not joined within ~7s (or at once if
-     PeerJS cannot even load). Cycles brokers until the host's state appears —
-     the host sits on the first broker it could reach, so cycling finds it. */
-  const startGuestMqtt = () => {
-    if (gen !== netGen || joined || mqttStarted) return;
-    mqttStarted = true;
-    const topics = mqttTopics(code);
-    mqttCode = code;
-    const hello = () => { if (mqttCtl && mqttCtl.connected())
-      mqttCtl.publish(topics.hello,
-        JSON.stringify({id:me.id, name:me.name, ts:Date.now()}), {qos:0}); };
-    status("Joining room " + code + "… direct connection slow, trying MQTT fallback…");
-    mqttCtl = startMqtt(code, gen, {
-      onStatus(kind) {
-        if (gen !== netGen) return;
-        if (kind === "failed" && !joined) {
-          mqttExhausted = true; maybeGiveUp("запасной транспорт не загрузился");
-        } else if (kind === "down" && joined && transport === "mqtt") {
-          setNetStatus("connecting", "● запасное соединение оборвалось — переподключаемся…");
-        }
-      },
-      onConnect(c) {
-        c.subscribe(topics.state, {qos:1});
-        hello();
-        clearInterval(mqttHeartbeat);
-        mqttHeartbeat = setInterval(() => {
-          if (gen !== netGen) { clearInterval(mqttHeartbeat); return; }
-          hello(); // presence for the host's people count
-          if (joined && transport === "mqtt" && Date.now() - lastStateAt > 60000) {
-            // host heartbeat gone: room ended or host vanished
-            clearInterval(mqttHeartbeat);
-            setNetStatus("error", "● хост отключился — переподключаемся…");
-            note("Хост отключился. Твой плеер сохраняет позицию; возвращаемся в комнату " + code + "…");
-            joinRoom(code, {rejoin:true});
-          }
-        }, 5000);
-        if (joined) {
-          if (transport === "mqtt")
-            setNetStatus("ready", "● подключено · mqtt");
-          return;
-        }
-        clearTimeout(brokerWaitTimer);
-        brokerWaitTimer = setTimeout(() => {
-          if (gen !== netGen || joined) return;
-          brokerWaits++;
-          if (brokerWaits >= MQTT_BROKERS.length * 2) {
-            mqttExhausted = true; guestMqttBye(); maybeGiveUp("host not found on fallback");
-            return;
-          }
-          status("Joining room " + code + "… trying next fallback broker…");
-          if (mqttCtl) mqttCtl.nextBroker();
-        }, 10000);
-      },
-      onMessage(topic, msg) {
-        if (gen !== netGen || topic !== topics.state) return;
-        if (!msg || !msg.state || msg.state.code !== code) return; // cleared/foreign
-        if (!joined) {
-          if (!mqttStateFresh(msg) && !sawStaleState) {
-            // retained state from a possibly-dead host: confirm liveness —
-            // a live host answers hello with a fresh state immediately
-            sawStaleState = true; hello();
-            status("Joining room " + code + "… found room on fallback, confirming host is live…");
-            return;
-          }
-          succeed(msg, "mqtt");
-        } else if (transport === "mqtt") {
-          lastStateAt = Date.now();
-          S = msg.state; peopleCount = msg.people || 1; renderAll();
-        }
-      }
-    });
-  };
-  joinTimer(startGuestMqtt, 2500);
   loadPeer(ok => {
     if (gen !== netGen || joined) return;
-    if (!ok) { peerExhausted = true; startGuestMqtt(); maybeGiveUp("PeerJS failed to load"); return; }
+    if (!ok) { peerExhausted = true; maybeGiveUp("PeerJS failed to load"); return; }
     const attempt = n => {
       if (gen !== netGen || joined) return;
-      if (!mqttStarted)
-        status("Joining room " + code + "… attempt " + n + "/" + JOIN_ATTEMPTS);
+      status("Входим в комнату " + code + "…");
       let p = null, deadline = null, attemptDone = false;
       const fail = (attemptNo, why) => {
         if (gen !== netGen || joined || attemptDone) return;
@@ -1214,15 +1028,11 @@ function joinRoom(code, opts) {
         if (hostConn && hostConn.peer === peerId(code)) hostConn = null;
         if (attemptNo >= JOIN_ATTEMPTS) {
           peerExhausted = true;
-          if (!mqttExhausted)
-            status("Joining room " + code + "… direct connection failed (" + why +
-              "), waiting on ntfy/MQTT fallback…");
+          status("Входим в комнату " + code + "…");
           maybeGiveUp(why); return;
         }
         const delay = joinNextDelay(attemptNo, Date.now() - startedAt);
-        if (!mqttStarted)
-          status("Joining room " + code + "… " + why + ", retrying (" +
-            (attemptNo + 1) + "/" + JOIN_ATTEMPTS + ")");
+        status("Входим в комнату " + code + "…");
         joinTimer(() => attempt(attemptNo + 1), delay);
       };
       try { p = new Peer(); } catch { fail(n, "create failed"); return; }
@@ -1245,13 +1055,13 @@ function joinRoom(code, opts) {
         conn.on("data", d => {
           if (gen !== netGen || !d || d.type !== "state" || !d.state) return;
           if (!joined) { attemptDone = true; succeed(d, "peer"); }
-          else if (transport === "peer") { S = d.state; peopleCount = d.people || 1; renderAll(); }
+          else if (acceptState(d)) lastStateAt = Date.now();
         });
         conn.on("close", () => {
           if (gen !== netGen) return;
           if (!joined) { fail(n, "connection closed"); return; }
-          if (transport !== "peer") return;
           if (hostConn === conn) hostConn = null;
+          if (Date.now() - lastStateAt < 20000) return; // ntfy still delivering state
           setNetStatus("error", "● хост отключился — переподключаемся…");
           note("Хост отключился. Твой плеер сохраняет позицию; возвращаемся в комнату " + code + "…");
           joinTimer(() => { if (gen === netGen) joinRoom(code, {rejoin:true}); }, 1000);
@@ -1270,19 +1080,11 @@ function joinRoom(code, opts) {
     attempt(1);
   });
 }
-function guestMqttBye() { // guest leaving MQTT: tell host, then disconnect
-  clearInterval(mqttHeartbeat);
-  if (mqttCtl && mqttCtl.connected() && mqttCode)
-    mqttCtl.publish(mqttTopics(mqttCode).hello,
-      JSON.stringify({id:me.id, bye:true}), {qos:0});
-  stopMqtt(false);
-}
 function leaveRoom() {
   stageSeq++;
   netGen++; clearJoinTimers(); // cancel join retries / host re-register callbacks
-  clearInterval(mqttHeartbeat);
-  if (me.host) { stopMqtt(true); stopNtfy(); } else { guestMqttBye(); guestNtfyBye(); }
-  transport = null; mqttGuests.clear(); ntfyGuests.clear();
+  if (me.host) stopNtfy(); else guestNtfyBye();
+  transport = null; ntfyGuests.clear();
   try { peer && peer.destroy(); } catch {}
   peer = null; conns = []; hostConn = null;
   stopAllPlayers();
@@ -1308,7 +1110,7 @@ function enterRoomUI() {
 function applyAction(a, fromHost, fromName) {
   if (!S) return;
   if (!fromHost && S.hostOnly && a.type !== "chat" && a.type !== "title") return; // host-only rooms
-  const now = Date.now();
+  const now = Date.now() + (me.host ? 0 : clockOffset); // anchors are host-clock time
   switch (a.type) {
     case "stage": {
       const v = sanitizeVideo(a.video); if (!v || isOwnUtubeVideo(v)) break;
@@ -1316,7 +1118,7 @@ function applyAction(a, fromHost, fromName) {
       S.sources = (Array.isArray(a.sources) ? a.sources : [v]).slice(0,12).map(sanitizeVideo).filter(Boolean);
       if (!S.sources.some(x => sameVideo(x, v))) S.sources.unshift(v);
       a = {...a, video: v};
-      S.playing = false; S.anchorPos = v.start || 0; S.anchorAt = now; S.countdownEnd = 0;
+      S.playing = false; S.anchorPos = v.start || 0; S.anchorAt = now;
       break; }
     case "addSource": {
       const v = sanitizeVideo(a.video);
@@ -1327,21 +1129,21 @@ function applyAction(a, fromHost, fromName) {
       const v = sanitizeVideo(a.video); if (!v || isOwnUtubeVideo(v)) break;
       const pos = roomPos(now);
       if (!S.sources.some(x => sameVideo(x, v))) S.sources.push(v);
-      S.video = v; S.anchorPos = pos; S.countdownEnd = S.playing ? now + 1500 : 0;
-      S.anchorAt = S.countdownEnd || now;
+      S.video = v; S.anchorPos = pos;
+      S.anchorAt = now;
       break; }
     case "start":
       if (!S.video) break;
-      S.anchorPos = roomPos(now); S.countdownEnd = now + 3000; S.anchorAt = S.countdownEnd; S.playing = true;
+      S.anchorPos = roomPos(now); S.anchorAt = now; S.playing = true;
       break;
     case "pause":
-      S.anchorPos = roomPos(now); S.anchorAt = now; S.playing = false; S.countdownEnd = 0;
-      lastPauseAt = now; ytForcePlayUntil = 0; ytPrimed = false; ytPendingPrime = null;
+      S.anchorPos = roomPos(now); S.anchorAt = now; S.playing = false;
+      lastPauseAt = Date.now(); ytForcePlayUntil = 0; ytPrimed = false; ytPendingPrime = null;
       break;
     case "seek":
       if (!Number.isFinite(a.pos)) break;
-      S.anchorPos = Math.max(0, a.pos); S.countdownEnd = S.playing ? now + 1200 : 0;
-      S.anchorAt = S.countdownEnd || now;
+      S.anchorPos = Math.max(0, a.pos);
+      S.anchorAt = now;
       break;
     case "queueAdd": { const v = sanitizeVideo(a.video);
       if (v && !isOwnUtubeVideo(v) && S.queue.length < 100) S.queue.push(v); break; }
@@ -1351,7 +1153,7 @@ function applyAction(a, fromHost, fromName) {
     case "queueNext": {
       const next = S.queue.shift(); if (!next) break;
       S.video = next; S.sources = [next]; S.anchorPos = next.start || 0;
-      S.countdownEnd = now + 3000; S.anchorAt = S.countdownEnd; S.playing = true;
+      S.anchorAt = now; S.playing = true;
       break; }
     case "chat":
       { const text = String(a.text ?? "").trim().slice(0,500); if (!text) break;
@@ -1394,7 +1196,7 @@ function loadYouTubeApi(cb) {
   }
 }
 const ytUsesMirror = v => !!v && v.hosting === "youtube" &&
-  (route.adblock || route.vpn || ytFallbackFor === v.id);
+  (route.adblock || ytFallbackFor === v.id);
 const RU_TIMEZONES = new Set(("Europe/Kaliningrad Europe/Moscow Europe/Samara Europe/Volgograd " +
   "Europe/Saratov Europe/Ulyanovsk Europe/Kirov Europe/Astrakhan Asia/Yekaterinburg Asia/Omsk " +
   "Asia/Novosibirsk Asia/Barnaul Asia/Tomsk Asia/Novokuznetsk Asia/Krasnoyarsk Asia/Irkutsk " +
@@ -1493,7 +1295,7 @@ const hlsPending = (v, el) => !!v && v.kind === "hls" && hlsSrc !== v.id &&
   el.dataset.src === v.id && !el.canPlayType("application/vnd.apple.mpegurl");
 function stopAllPlayers(except) {
   if (except !== "ytBox" && ytPlayer && ytReady) { try { ytPlayer.pauseVideo(); } catch {} }
-  if (except !== "nativeVideo") { const el = $("nativeVideo"); if (!el.paused) el.pause(); destroyHls(); }
+  if (except !== "nativeVideo") { const el = $("nativeVideo"); if (!el.paused) el.pause(); destroyHls(); destroyDash(); }
   if (except !== "frame") { const fr = $("frame");
     if (fr.dataset.src) { fr.dataset.src = ""; fr.src = "about:blank"; } }
 }
@@ -1591,7 +1393,7 @@ function retryPlayer(auto) {
 }
 function primeYouTube(v) {
   // Must run synchronously inside the Start/Go click gesture: muted play now,
-  // unmute+seek at countdown zero. Queued if the API/player is not ready yet.
+  // unmute+seek when room state lands. Queued if the API/player is not ready yet.
   if (!v || v.hosting !== "youtube" || ytUsesMirror(v)) return;
   ytPrimed = true; ytForcePlayUntil = Date.now() + 15000;
   const pos = (S && sameVideo(S.video, v)) ? roomPos(Date.now()) : (v.start || 0);
@@ -1614,7 +1416,6 @@ function primeYouTube(v) {
 function enforcePlayState() {
   if (!S || !S.video) return;
   const now = Date.now(), pos = roomPos(now);
-  const inCountdown = !!(S.countdownEnd && now < S.countdownEnd);
   const v = S.video;
   if (!S.playing) { // manual pause: cancel every autoplay aid immediately
     ytForcePlayUntil = 0; ytPrimed = false; ytPendingPrime = null;
@@ -1623,11 +1424,7 @@ function enforcePlayState() {
     if (!(ytPlayer && ytReady) || ytLoadedId !== v.id) return;
     try {
       if (!S.playing) { if (ytPlayer.getPlayerState() === 1) ytPlayer.pauseVideo(); }
-      else if (inCountdown) {
-        if (!ytPrimed) { ytPlayer.pauseVideo();
-          if (Math.abs(ytPlayer.getCurrentTime() - pos) > 1) ytPlayer.seekTo(pos, true); }
-        // primed: keep muted playback running inside the gesture's blessing
-      } else {
+      else {
         // NEVER seek on every state render: guests get heartbeats often and
         // a seek each time = constant buffering/freezing. Drift only.
         if (Math.abs(ytPlayer.getCurrentTime() - pos) > 2.5) ytPlayer.seekTo(pos, true);
@@ -1641,7 +1438,7 @@ function enforcePlayState() {
       (v.hosting === "youtube" && ytUsesMirror(v) && ytStreamCache[v.id])) {
     const el = $("nativeVideo");
     if (hlsPending(v, el)) return; // hls.js still loading; element holds the previous stream
-    if (!S.playing || inCountdown) { if (!el.paused) el.pause();
+    if (!S.playing) { if (!el.paused) el.pause();
       if (el.readyState >= 1 && isFinite(el.duration) && Math.abs(el.currentTime - pos) > 2)
         el.currentTime = pos; }
     else if (el.paused && el.readyState >= 1) el.play().catch(()=>{});
@@ -1677,9 +1474,9 @@ function applyPlayer(force) {
   if (ytUsesMirror(v)) resolveYtStream(v.id);
   const identity = v.hosting + ":" + v.id;
   if (identity !== lastPlayerIdentity) { lastPlayerIdentity = identity; playerNonce = 0; }
-  const key = [v.hosting, v.id, route.adblock, route.vpn, ytFallbackFor === v.id,
+  const key = [v.hosting, v.id, route.adblock, ytFallbackFor === v.id,
                ytUsesMirror(v) && ytStreamCache[v.id] ? "stream" : "embed", mirrorIdx,
-               S.playing, Math.floor(S.anchorPos), S.countdownEnd, playerNonce].join("|");
+               S.playing, Math.floor(S.anchorPos), playerNonce].join("|");
   if (!force && key === appliedKey) { enforcePlayState(); return; }
   appliedKey = key;
   enforcePlayState(); // Pause/Start transitions must reach the actual player
@@ -1708,7 +1505,7 @@ function applyPlayer(force) {
       if (!ytPlayer) {
         ytPlayer = new YT.Player("ytInner", {
           videoId: v.id,
-          playerVars: {playsinline:1, rel:0, origin:location.origin, start:Math.floor(pos)},
+          playerVars: {playsinline:1, rel:0, controls:0, disablekb:1, fs:0, origin:location.origin, start:Math.floor(pos)},
           events: {
             onReady: e => { ytReady = true; ytLoadedId = ytLoadedId || v.id;
               if (!S || !S.video || S.video.hosting !== "youtube" || ytUsesMirror(S.video)) {
@@ -1725,10 +1522,10 @@ function applyPlayer(force) {
               }
               if (ytPendingPrime && ytPendingPrime.id === cur.id) {
                 const pp = ytPendingPrime; ytPendingPrime = null;
-                try { if (S && S.playing && Date.now() >= S.countdownEnd) e.target.unMute(); else e.target.mute();
+                try { if (S && S.playing) e.target.unMute(); else e.target.mute();
                   e.target.seekTo(pp.pos, true); e.target.playVideo();
                   setDiag({player:"priming (muted)"}); } catch {}
-              } else if (S && S.playing && Date.now() >= S.countdownEnd) e.target.playVideo();
+              } else if (S && S.playing) e.target.playVideo();
               else e.target.pauseVideo(); },
             onStateChange: e => {
               if (!S || !S.video || S.video.hosting !== "youtube" ||
@@ -1764,7 +1561,7 @@ function applyPlayer(force) {
         });
       } else if (ytReady && ytLoadedId !== v.id) {
         ytLoadedId = v.id;
-        if (S.playing && (Date.now() >= S.countdownEnd || ytPrimed)) {
+        if (S.playing || ytPrimed) {
           if (ytPrimed) { try { ytPlayer.mute(); } catch {} }
           ytPlayer.loadVideoById({videoId:v.id, startSeconds:pos});
           ytPendingPrime = null;
@@ -1791,7 +1588,7 @@ function applyPlayer(force) {
     const el = $("nativeVideo"), src = nativeSrc || v.id;
     // iPhone/Safari play HLS natively (canPlayType non-empty): direct src, no hls.js download.
     // Desktop Chrome/Firefox generally cannot: feed the same <video> via hls.js + MediaSource,
-    // so seek/play/pause/countdown/host/guest sync below keep working on el unchanged.
+    // so seek/play/pause/host/guest sync below keep working on el unchanged.
     const useHlsJs = v.kind === "hls" && !nativeSrc && !el.canPlayType("application/vnd.apple.mpegurl");
     const useDash = !!(ytUsesMirror(v) && ytStreamCache[v.id] && ytStreamCache[v.id].kind === "dash");
     setDiag({route: (ytUsesMirror(v) ? "mirror stream · " : v.sourceName ? v.sourceName + " · " : "") +
@@ -1801,10 +1598,11 @@ function applyPlayer(force) {
     const seekPlay = () => { setDiag({frame:"loaded"}); markPlayerLoaded("native:" + src);
       const target = S.playing ? roomPos(Date.now()) : S.anchorPos; // metadata may arrive late
       if (isFinite(el.duration) && Math.abs(el.currentTime - target) > 2) el.currentTime = target;
-      if (S.playing && Date.now() >= S.countdownEnd)
-        el.play().catch(() => { playGestureNeeded = true;
-          setDiag({player:"press play"});
-          showPlayerAlert("Браузер заблокировал автоплей со звуком — нажми play на плеере."); });
+      if (S.playing)
+        el.play().catch(() => { el.muted = true; playGestureNeeded = true;
+          el.play().catch(()=>{});
+          setDiag({player:"muted autoplay, tap for sound"});
+          note("Видео играет без звука — тапни по нему, чтобы включить звук."); });
       else el.pause(); };
     el.onloadedmetadata = seekPlay;
     el.oncanplay = () => { if (el.dataset.src === src) { markPlayerLoaded("native:" + src); seekPlay(); } };
@@ -1878,7 +1676,6 @@ function applyPlayer(force) {
           : code === 4 ? "Формат/источник стрима здесь не поддерживается. Может быть офлайн, geo-blocked или защищён токеном."
           : "Стрим не загрузился. Повтори или переключи источник.");
       } };
-    el.oncanplay = () => { if (el.dataset.src === src) markPlayerLoaded("native:" + src); };
     const stuck = () => el.dataset.src === src && (el.paused || el.readyState < 3);
     el.onwaiting = () => armStallWatch(v.sourceName || "Stream", stuck);
     el.onstalled = () => armStallWatch(v.sourceName || "Stream", stuck);
@@ -1896,11 +1693,10 @@ function applyPlayer(force) {
     showPlayerAlert("Dailymotion блокирует embed здесь. Используй «След. источник», «Найти источники» в «Ещё» или «Оригинал».", false);
     return;
   }
-  const embedStart = Math.max(0, Math.floor(pos +
-    (S.playing ? Math.max(0, (S.countdownEnd - Date.now()) / 1000) + 2 : 0)));
+  const embedStart = Math.max(0, Math.floor(pos + (S.playing ? 2 : 0))); // embed load lag
   let src = embedUrl(v, {start:embedStart, parent:location.hostname, mirror:ytUsesMirror(v),
     mirrorHost:MIRRORS[mirrorIdx],
-    autoplay: S.playing && Date.now() >= S.countdownEnd});
+    autoplay: S.playing});
   if (!src) { disarmPlayerWatchdog(); showOnly("stageEmpty");
     $("stageEmpty").textContent = "Эту ссылку нельзя встроить напрямую.";
     setDiag({route:videoSourceName(v) || v.hosting, frame:"no embed", error:"none"});
@@ -1930,43 +1726,20 @@ function applyPlayer(force) {
 function syncLocalPlayer() {
   if (!S || !S.video) return;
   const now = Date.now(), pos = roomPos(now);
-  const inCountdown = !!(S.countdownEnd && now < S.countdownEnd);
-  const cd = $("countdown");
-  if (inCountdown) {
-    cd.classList.remove("hidden");
-    const cn = String(Math.ceil((S.countdownEnd - now) / 1000));
-    if ($("countNum").textContent !== cn) $("countNum").textContent = cn;
-  } else cd.classList.add("hidden");
-  if (wasCountdown && !inCountdown) { appliedKey = ""; applyPlayer(true);
-    countdownHoldUntil = now + 2000; // primed player ran muted ahead of anchor; do not adopt it
-    if (S.playing && S.video && S.video.hosting === "youtube" && ytPlayer && ytReady && !ytUsesMirror(S.video)) {
-      ytForcePlayUntil = now + 10000;
-      try { ytPlayer.seekTo(S.anchorPos, true); ytPlayer.unMute(); ytPlayer.playVideo(); } catch {}
-      ytPrimed = false;
-    }
-    if (S.playing && S.video && (S.video.hosting === "file" || S.video.hosting === "wikimedia" ||
-        (S.video.hosting === "youtube" && ytUsesMirror(S.video) && ytStreamCache[S.video.id]))) {
-      const el = $("nativeVideo");
-      if (!hlsPending(S.video, el)) // else loadedmetadata -> seekPlay starts it when hls.js attaches
-        try { if (el.readyState >= 1 && isFinite(el.duration)) el.currentTime = S.anchorPos;
-          el.play().catch(()=>{}); } catch {}
-    } }
-  wasCountdown = inCountdown;
   const pill = $("joinPill");
-  if (S.playing && !inCountdown && now < pillUntil) {
+  if (S.playing && now < pillUntil) {
     const pt = "Комната на " + fmtTime(pos) + " — нажми play, если на паузе";
     if (pill.textContent !== pt) pill.textContent = pt;
     pill.classList.remove("hidden");
   } else pill.classList.add("hidden");
-  const v = S.video, shouldPlay = S.playing && !inCountdown;
+  const v = S.video, shouldPlay = S.playing;
   const ytActive = v.hosting === "youtube" && ytPlayer && ytReady && !ytUsesMirror(v);
-  if (inCountdown && ytActive && ytPrimed) { try { if (!ytPlayer.isMuted()) ytPlayer.mute(); } catch {} }
   const nativeActive = (v.hosting === "file" || v.hosting === "wikimedia" ||
     (v.hosting === "youtube" && ytUsesMirror(v) && ytStreamCache[v.id])) &&
     !hlsPending(v, $("nativeVideo")); // MSE attached or native: el.currentTime/paused are the stream's
 
   // Host is authority: host seeking/pausing in the player itself propagates.
-  if (me.host && !inCountdown && now - lastHostSyncAt > 1000) {
+  if (me.host && now - lastHostSyncAt > 1000) {
     lastHostSyncAt = now;
     let cur = null, state = null;
     try {
@@ -1975,12 +1748,6 @@ function syncLocalPlayer() {
         if (el.readyState >= 1) { cur = el.currentTime; state = el.paused ? 2 : 1; } }
     } catch {}
     if (cur !== null && state !== null && state !== 3) {
-      if (S.playing && now < countdownHoldUntil) {
-        if (Math.abs(cur - pos) > 1) { try { if (ytActive) ytPlayer.seekTo(pos, true);
-          else { const el = $("nativeVideo");
-            if (isFinite(el.duration)) el.currentTime = pos; } } catch {} }
-        return;
-      }
       if (S.playing && ytActive && now < ytForcePlayUntil && (state === 2 || state === -1 || state === 5)) {
         try { ytPlayer.unMute(); ytPlayer.playVideo(); } catch {} return;
       }
@@ -2001,7 +1768,7 @@ function syncLocalPlayer() {
       if (!S.playing && state === 1) {
         S.playing = true;
         S.anchorPos = (liveNative || liveYt) ? pos : cur;
-        S.anchorAt = now; S.countdownEnd = 0;
+        S.anchorAt = now;
         renderAll(); broadcast(); return;
       }
       if (S.playing && !liveNative && !liveYt &&
@@ -2020,7 +1787,7 @@ function syncLocalPlayer() {
     if (me.host || !S.video) return null;
     const prev = guestSample;
     guestSample = {cur, at:now, id:S.video.hosting + ":" + S.video.id};
-    if (!prev || prev.id !== guestSample.id || S.hostOnly || inCountdown) return null;
+    if (!prev || prev.id !== guestSample.id || S.hostOnly) return null;
     const expected = prev.cur + (shouldPlay ? (now - prev.at) / 1000 : 0);
     return Math.abs(cur - expected) > 4 && Math.abs(cur - pos) > 4 ? cur : null;
   };
@@ -2033,7 +1800,7 @@ function syncLocalPlayer() {
       const liveYt = dur > 0 && dur - cur < 180 && cur - pos > 180;
       if (shouldPlay) {
         const drift = pos - cur;
-        if (!liveYt && Math.abs(drift) > 2.5 && now - lastSeekAt > 5000 &&
+        if (!liveYt && Math.abs(drift) > 1.5 && now - lastSeekAt > 4000 &&
             ytPlayer.getPlayerState() === 1) {
           lastSeekAt = now; ytPlayer.seekTo(pos, true);
           try { ytPlayer.setPlaybackRate(1); } catch {}
@@ -2052,7 +1819,7 @@ function syncLocalPlayer() {
       if (seekTo !== null) { sendAction({type:"seek", pos:seekTo}); return; }
       if (shouldPlay) {
         const drift = pos - el.currentTime; // >0 guest behind host
-        if (isFinite(el.duration) && Math.abs(drift) > 2.5 && now - lastSeekAt > 5000 &&
+        if (isFinite(el.duration) && Math.abs(drift) > 1.5 && now - lastSeekAt > 4000 &&
             el.readyState >= 3 && !el.seeking) {
           // hard seek only with buffer in hand: seeking a buffering DASH
           // guest every few seconds discards its buffer and it never catches up
@@ -3111,6 +2878,19 @@ function init() {
   }, {capture:true, passive:true});
   $("startBtn").onclick = () => { if (!S || !S.video || S.playing) return;
     primeYouTube(S.video); sendAction({type:"start"}); };
+  $("playerBox").addEventListener("click", e => {
+    if (e.target.closest && e.target.closest("button,a,input,select,label")) return;
+    if (S && S.video && S.video.hosting === "youtube" && !ytUsesMirror(S.video)) return; // YT iframe owns its clicks
+    if (!S || !S.video) return;
+    const el = $("nativeVideo");
+    if (playGestureNeeded || (S.playing && el.paused)) { // unlock local autoplay, room unchanged
+      playGestureNeeded = false;
+      if (isFinite(el.duration)) el.currentTime = roomPos(Date.now());
+      el.muted = false; el.play().catch(()=>{}); return;
+    }
+    if (S.playing) sendAction({type:"pause"});
+    else { primeYouTube(S.video); sendAction({type:"start"}); }
+  });
   const seekBy = d => { if (!S || !S.video) return;
     sendAction({type:"seek", pos:Math.max(0, roomPos(Date.now()) + d)}); };
   $("seekBackBtn").onclick = () => seekBy(-10);
@@ -3167,19 +2947,18 @@ function init() {
     sel.disabled = false; runSearch("feature film"); };
   $("playNext").onclick = () => sendAction({type:"queueNext"});
   $("hostOnly").onchange = e => sendAction({type:"hostOnly", value:e.target.checked});
-  const routeBtn = (id, key) => $(id).onclick = e => {
-    route[key] = !route[key];
-    if (key === "adblock" && !route[key] && S && S.video && S.video.hosting === "youtube") {
+  $("adblockBtn").onclick = e => {
+    route.adblock = !route.adblock;
+    if (!route.adblock && S && S.video && S.video.hosting === "youtube") {
       ytMirrorOptOutFor = S.video.id; ytFallbackFor = "";
     }
-    if (key === "adblock" && route[key]) { ytMirrorOptOutFor = ""; probeMirrors().then(() => {
+    if (route.adblock) { ytMirrorOptOutFor = ""; probeMirrors().then(() => {
       appliedKey = ""; applyPlayer(true); }); }
-    e.target.classList.toggle("on", route[key]);
-    e.target.setAttribute("aria-pressed", route[key]);
-    e.target.textContent = (key === "adblock" ? "Adblock" : "VPN-маршрут") + (route[key] ? " ВКЛ" : "");
+    e.target.classList.toggle("on", route.adblock);
+    e.target.setAttribute("aria-pressed", route.adblock);
+    e.target.textContent = "Adblock / mirror" + (route.adblock ? " ВКЛ" : "");
     appliedKey = ""; applyPlayer(true);
   };
-  routeBtn("adblockBtn", "adblock"); routeBtn("vpnBtn", "vpn");
   $("mirrorNextBtn").onclick = () => {
     mirrorIdx = (mirrorIdx + 1) % MIRRORS.length;
     note("Mirror: " + MIRRORS[mirrorIdx] + "…");

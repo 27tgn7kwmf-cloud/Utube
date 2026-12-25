@@ -10,7 +10,7 @@
 <link rel="preconnect" href="https://www.youtube-nocookie.com">
 <link rel="preconnect" href="https://yt.chocolatemoo53.com">
 <link rel="preconnect" href="https://ntfy.sh">
-<link rel="stylesheet" href="style.css?v=20261225h">
+<link rel="stylesheet" href="style.css?v=20261225n">
 </head>
 <body>
 <header>
@@ -57,12 +57,11 @@
     <div id="stage">
       <div id="playerBox">
         <div id="ytBox" class="hidden"><div id="ytInner"></div></div>
-        <video id="nativeVideo" class="hidden" controls playsinline preload="auto" aria-label="Видеоплеер"></video>
+        <video id="nativeVideo" class="hidden" playsinline preload="auto" aria-label="Видеоплеер"></video>
         <iframe id="frame" class="hidden" allowfullscreen
           allow="autoplay; encrypted-media; picture-in-picture; fullscreen; accelerometer; gyroscope"
           referrerpolicy="strict-origin-when-cross-origin" title="Видеоплеер"></iframe>
         <div id="stageEmpty">Вставь ссылку или поищи ниже.</div>
-        <div id="countdown" class="hidden" role="status" aria-live="polite" aria-label="Обратный отсчёт"><div id="countNum">3</div></div>
         <div id="joinPill" class="hidden" role="status"></div>
       </div>
       <div id="nowTitle"></div>
@@ -85,9 +84,8 @@
         <button type="button" id="nextSourceBtn" class="hidden">Далее</button>
         <details class="more"><summary>Ещё</summary>
           <div class="morebox">
-            <button type="button" id="adblockBtn" aria-pressed="false" title="YouTube через mirror без рекламы">Adblock</button>
+            <button type="button" id="adblockBtn" aria-pressed="false" title="YouTube через mirror без рекламы">Adblock / mirror</button>
             <button type="button" id="mirrorNextBtn" class="hidden">След. mirror</button>
-            <button type="button" id="vpnBtn" aria-pressed="false" title="Только mirror-маршрут; страница не может сменить IP устройства">VPN-маршрут</button>
             <button type="button" id="fullscreenBtn">Во весь экран</button>
             <button type="button" id="findSources" class="hidden">Найти источники</button>
             <a id="openOriginal" href="#" target="_blank" rel="noopener" class="btnlink hidden">Оригинал ↗</a>
@@ -175,6 +173,6 @@
 
 <footer>Utube · без аккаунта</footer>
 
-<script src="app.js?v=20261225h" defer></script>
+<script src="app.js?v=20261225n" defer></script>
 </body>
 </html>
