@@ -208,3 +208,5 @@ details.more[open]>summary{display:inline-flex}
 #tapLayer{position:absolute;inset:0;z-index:2;background:transparent;cursor:pointer}
 
 body{padding-left:env(safe-area-inset-left);padding-right:env(safe-area-inset-right);padding-bottom:env(safe-area-inset-bottom)}
+
+.pulse{animation:pulse 1s infinite}@keyframes pulse{50%{outline:3px solid #e33}}

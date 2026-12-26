@@ -690,7 +690,8 @@ function broadcast() {
     }, 2500);
   });
 }
-function recountPeople() { // backend count wins while fresh; else transports
+let peoplePeak = 1, peoplePeakAt = 0;
+function recountPeople() { // stable count: peak held 60s, no 1<->2 flap
   if (backendPeople && Date.now() - backendPeopleAt < 30000)
     peopleCount = Math.max(1, backendPeople,
       1 + Math.max(ntfyGuests.size, conns.filter(c => c && c.open).length));
@@ -698,6 +699,9 @@ function recountPeople() { // backend count wins while fresh; else transports
     const peerGuests = conns.filter(c => c && c.open).length;
     peopleCount = 1 + Math.max(ntfyGuests.size, peerGuests);
   }
+  if (peopleCount >= peoplePeak) { peoplePeak = peopleCount; peoplePeakAt = Date.now(); }
+  else if (Date.now() - peoplePeakAt < 60000) peopleCount = peoplePeak;
+  else peoplePeak = peopleCount;
   renderPeople();
 }
 function noteAck(id) {
@@ -1307,8 +1311,10 @@ function leaveRoom() {
   try { peer && peer.destroy(); } catch {}
   peer = null; conns = []; hostConn = null;
   stopAllPlayers();
-  if (S && me.host) try { localStorage.setItem("utube-host-snap",
-    JSON.stringify({code:S.code, state:S})); } catch {}
+  if (S && me.host) try { const frozen = {...S, playing:false,
+      anchorPos: roomPos(Date.now()), anchorAt: Date.now()};
+    localStorage.setItem("utube-host-snap",
+    JSON.stringify({code:S.code, state:frozen})); } catch {}
   if (S) { localStorage.setItem("utube-last-room", S.code);
            localStorage.setItem("utube-last-host", me.host ? "1" : ""); }
   S = null; appliedKey = ""; pendingStart = null; ytPrimed = false;
@@ -2291,14 +2297,15 @@ function renderPlayButtons() {
   $("startBtn").classList.toggle("hidden", !showStart);
   $("pauseBtn").classList.toggle("hidden", showStart);
   const label = localPaused ? "▶ Играть" : S.anchorPos > 1 ? "▶ Продолжить" : "▶ Старт";
-  if (localPaused) note("Браузер заблокировал автозапуск — нажми «▶ Играть», видео пойдёт с места комнаты.");
+  $("startBtn").classList.toggle("pulse", localPaused);
+  if (localPaused) note("Нажми «▶ Играть» — смотреть вместе с места комнаты.");
   if ($("startBtn").textContent !== label) $("startBtn").textContent = label;
   // Local resume is always allowed, even for a locked guest: it changes
   // only this device, not the room.
   $("startBtn").disabled = !S.video || (!S.playing && locked);
   $("pauseBtn").disabled = !S.video || locked;
 }
-function renderPeople() { const t = peopleCount + (peopleCount === 1 ? " человек" : " чел.");
+function renderPeople() { const t = peopleCount + " чел.";
   if ($("people").textContent !== t) $("people").textContent = t; }
 function renderSources() {
   const sig = S ? S.sources.map(s => s.hosting + ":" + s.id).join(",") + "|" + (S.video ? S.video.hosting + ":" + S.video.id : "") : "";
@@ -2423,6 +2430,7 @@ let searchSeq = 0;
 const searchCache = new Map(); // query+sites -> {at, results, failed}
 function renderSearchResults(results, metaText) {
   $("searchMeta").textContent = metaText;
+  if (results.length) $("searchMeta").scrollIntoView({behavior:"smooth", block:"nearest"});
   const box = $("results"); box.innerHTML = "";
   results.forEach(r => {
     const d = document.createElement("div"); d.className = "result";
@@ -3518,6 +3526,7 @@ function init() {
     // instead of looking disconnected to the other side
     if (me.host) broadcast(); else renderAll();
   });
+  $("clockText").textContent = new Date().toTimeString().slice(0,5);
   setInterval(() => { // clock + sync tick
     const now = new Date();
     const s = now.getSeconds() + now.getMilliseconds()/1000;
