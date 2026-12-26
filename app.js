@@ -2800,12 +2800,13 @@ function renderHostChips() {
     b.type = "button"; b.className = "host" + (custom ? " custom" : "");
     b.dataset.hosting = id; b.setAttribute("role", "listitem");
     b.innerHTML = `<i class="dot"></i>${esc(name)} <span class="geo">${esc(GEO[id] || "global")}</span> <span class="hstat"></span>`;
-    if (GEO[id] && GEO[id] !== "global" && GEO[id] !== visitorGeo())
-      b.title = "Источник " + GEO[id] + "; у тебя " + visitorGeo() + " — может не открыться из-за гео, это не поломка.";
+
     b.onclick = () => custom ? pressCustomSource(custom) : pressHosting(id);
     return b;
   };
-  HOSTINGS.forEach(([id, name]) => box.appendChild(chip(id, name, null)));
+  HOSTINGS.filter(([id]) => { const g = GEO[id];
+      return !g || g === "global" || g === visitorGeo() || ["vk","ok","rutube"].includes(id); })
+    .forEach(([id, name]) => box.appendChild(chip(id, name, null)));
   customSources.forEach(src => {
     const wrap = document.createElement("span"); wrap.className = "hostwrap";
     wrap.appendChild(chip(src.id, src.name, src));
