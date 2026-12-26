@@ -212,3 +212,5 @@ body{padding-left:env(safe-area-inset-left);padding-right:env(safe-area-inset-ri
 .pulse{animation:pulse 1s infinite}@keyframes pulse{50%{outline:3px solid #e33}}
 
 #geoIcon{width:56px;height:56px;flex:none}header{gap:14px}.brand{display:flex;align-items:center;gap:14px}footer a{color:var(--mut)}
+
+body.locked #queue button,body.locked #sourcesRow button,body.locked .result .acts button{opacity:.35;pointer-events:none}

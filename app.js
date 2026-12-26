@@ -981,7 +981,7 @@ function createRoom(code, then) {
       const st = sanitizeState(snap.state, code);
       if (st) { st.session = S.session; st.seq = 0;
         st.anchorPos = st.playing ? st.anchorPos + (Date.now() - st.anchorAt) / 1000 : st.anchorPos;
-        st.playing = false; st.anchorAt = Date.now(); S = st; lastPauseAt = Date.now(); }
+        st.anchorAt = Date.now(); S = st; if (!st.playing) lastPauseAt = Date.now(); }
     } } catch {}
   hostNet = {peer:"connecting", ntfy:"connecting"};
   enterRoomUI();
@@ -1327,8 +1327,7 @@ function leaveRoom() {
   try { peer && peer.destroy(); } catch {}
   peer = null; conns = []; hostConn = null;
   stopAllPlayers();
-  if (S && me.host) try { const frozen = {...S, playing:false,
-      anchorPos: roomPos(Date.now()), anchorAt: Date.now()};
+  if (S && me.host) try { const frozen = {...S}; // keep playing/anchor: return must not rewind guests
     localStorage.setItem("utube-host-snap",
     JSON.stringify({code:S.code, state:frozen})); } catch {}
   if (S) { localStorage.setItem("utube-last-room", S.code);
@@ -2377,6 +2376,7 @@ function renderAll() {
   if (document.activeElement !== $("hostOnly")) $("hostOnly").checked = !!S.hostOnly;
   $("hostOnly").disabled = !me.host;
   const locked = S.hostOnly && !me.host;
+  document.body.classList.toggle("locked", !!locked);
   ["seekBackBtn","seekFwdBtn","nextSourceBtn"].forEach(id =>
     $(id).disabled = !S.video || locked);
   $("syncBtn").disabled = !S.video; // Sync only fixes your own player: always allowed
