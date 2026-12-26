@@ -3326,8 +3326,50 @@ function updateProgress() {
   if ($("progressTime").textContent !== label) $("progressTime").textContent = label;
 }
 
+
+function initGeoIcon() {
+  const cv = $("geoIcon"); if (!cv) return;
+  const dpr = Math.min(3, window.devicePixelRatio || 1);
+  cv.width = 56 * dpr; cv.height = 56 * dpr;
+  const ctx = cv.getContext("2d"); ctx.scale(dpr, dpr);
+  const R = 20, sq3 = Math.sqrt(3);
+  const verts = [0,1,2].map(i => { const a = -Math.PI/2 + i * 2*Math.PI/3;
+    return [28 + R*Math.cos(a), 28 + R*Math.sin(a)]; });
+  const tris = [];
+  for (let i = 0; i < 3; i++) {
+    const a = verts[i], b = verts[(i+1)%3];
+    const mid = [(a[0]+b[0])/2, (a[1]+b[1])/2];
+    tris.push([[28,28], a, mid], [[28,28], mid, b]); // 30-60-90, zero gaps
+  }
+  const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  function draw(t) {
+    ctx.clearRect(0,0,56,56);
+    const cycle = reduced ? 0 : (Math.sin(t/2400) * .5 + .5);
+    const unfold = cycle * cycle * (3 - 2*cycle); // smoothstep easing
+    const rot = reduced ? 0 : t/9000;
+    tris.forEach((tri, k) => {
+      const ang = rot + unfold * (k % 2 ? 1 : -1) * Math.PI/6;
+      const rad = unfold * 5;
+      const dir = k * Math.PI/3 + rot;
+      ctx.beginPath();
+      tri.forEach(([x,y], j) => {
+        const dx = x-28, dy = y-28;
+        const px = 28 + dx*Math.cos(ang) - dy*Math.sin(ang) + rad*Math.cos(dir);
+        const py = 28 + dx*Math.sin(ang) + dy*Math.cos(ang) + rad*Math.sin(dir);
+        j ? ctx.lineTo(px,py) : ctx.moveTo(px,py);
+      });
+      ctx.closePath();
+      ctx.fillStyle = k % 2 ? "#737373" : "#e5e5e5";
+      ctx.fill();
+    });
+    if (!reduced) requestAnimationFrame(draw);
+  }
+  requestAnimationFrame(draw);
+}
+
 /* ---------- wiring ---------- */
 function init() {
+  initGeoIcon();
   initHostings();
   initLibrary();
   const sel = $("oneSite");
