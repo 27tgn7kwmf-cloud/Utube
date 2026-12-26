@@ -2470,6 +2470,14 @@ const SEARCHERS = {
       const name = x.title.replace(/^File:/, "");
       return {hosting:"wikimedia", id:name, url:"https://commons.wikimedia.org/wiki/File:" + encodeURIComponent(name),
         start:0, title:name.replace(/_/g, " "), thumb:"", meta:"Wikimedia Commons"}; });
+  },
+  async odysee(q) {
+    const d = await fetchJson("https://lighthouse.odysee.com/search?s=" +
+      encodeURIComponent(q) + "&size=10&from=0&nsfw=false", 6000);
+    return (Array.isArray(d) ? d : []).filter(x => x.name && !x.name.startsWith("@"))
+      .map(x => ({hosting:"odysee", id:x.name + ":" + (x.claimId || "").slice(0, 1),
+        url:"https://odysee.com/" + x.name + ":" + (x.claimId || "").slice(0, 1),
+        start:0, title:x.name.replace(/-/g, " "), thumb:"", meta:"Odysee"}));
   }
 };
 let searchSeq = 0;
