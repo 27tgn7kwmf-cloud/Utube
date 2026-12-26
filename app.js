@@ -1213,6 +1213,16 @@ function joinRoom(code, opts) {
     }, 40000);
   };
   startGuestNtfy();
+  const fastPoll = setInterval(async () => { // cross-instance backend misses: short poll catches state long-poll missed
+    if (gen !== netGen || me.host || !joined) { if (gen !== netGen) clearInterval(fastPoll); return; }
+    try {
+      const r = await fetch("https://utube-room.vercel.app/api/room?code=" + code +
+        "&guestId=" + encodeURIComponent(me.id) + "&wait=0&sinceAction=999999999",
+        {signal: AbortSignal.timeout(6000)}).then(x => x.ok ? x.json() : null);
+      if (r && r.stateMsg && r.stateMsg.state && r.stateMsg.state.code === code &&
+          acceptState({state:r.stateMsg.state, people:r.people})) lastStateAt = Date.now();
+    } catch {}
+  }, 3000);
   (async () => { // own backend: hello + long-poll state
     roomApiPost({code, kind:"hello", fromId:me.id});
     while (gen === netGen && !me.host) {
