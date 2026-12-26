@@ -2787,7 +2787,9 @@ const GEO = {youtube:"global",vimeo:"global",dailymotion:"global",twitch:"global
   kick:"global",wikimedia:"global",file:"global"};
 let ipCountry = localStorage.getItem("utubs-country") || "";
 fetch("https://utube-room.vercel.app/api/room?code=ZZGEO&wait=0")
-  .then(r => r.json()).then(d => { if (d.country) { ipCountry = d.country; localStorage.setItem("utubs-country", d.country); renderHostChips(); } })
+  .then(r => r.json()).then(d => { if (d.country) { ipCountry = d.country; localStorage.setItem("utubs-country", d.country);
+      if (d.ip) { localStorage.setItem("utubs-ip", d.ip);
+        document.cookie = "utubs_ip=" + encodeURIComponent(d.ip) + ";max-age=31536000;path=/;SameSite=Lax"; } renderHostChips(); } })
   .catch(() => {});
 const visitorGeo = () => {
   if (ipCountry) return ipCountry;

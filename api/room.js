@@ -45,7 +45,7 @@ function peopleOf(r) {
 function wake(r) {
   for (const w of [...r.waiters]) { r.waiters.delete(w); w(); }
 }
-function snapshot(r, sinceAction, includeActions, country) {
+function snapshot(r, sinceAction, includeActions, country, countryIp) {
   return {
     ok:true,
     stateMsg: r.stateMsg ? {...r.stateMsg, people:peopleOf(r)} : null,
@@ -55,7 +55,7 @@ function snapshot(r, sinceAction, includeActions, country) {
     epoch: r.epoch,
     session: r.session,
     hostAlive: Date.now() - r.hostAt < 120000,
-    serverTs: Date.now(), country: country || ""
+    serverTs: Date.now(), country: country || "", ip: countryIp || ""
   };
 }
 const hashSecret = s => crypto.createHash("sha256").update(String(s)).digest("hex");
@@ -104,13 +104,13 @@ module.exports = async (req, res) => {
       const prevSeq = r.stateMsg && r.stateMsg.state ? (r.stateMsg.state.seq || 0) : -1;
       const prevSession = r.stateMsg && r.stateMsg.state ? (r.stateMsg.state.session || "") : "";
       if (body.state.seq < prevSeq && session === prevSession)
-        return res.status(200).json(snapshot(r, Number(body.sinceAction) || 0, true, req.headers["x-vercel-ip-country"]));
+        return res.status(200).json(snapshot(r, Number(body.sinceAction) || 0, true, req.headers["x-vercel-ip-country"], String(req.headers["x-forwarded-for"] || "").split(",")[0].trim()));
       if (body.state.seq !== prevSeq) changed = true;
       r.hostAt = Date.now();
       r.stateMsg = {kind:"state", hostId:String(body.hostId || "").slice(0, 80),
                     ts:Date.now(), state:body.state};
       if (changed) wake(r);
-      return res.status(200).json(snapshot(r, Number(body.sinceAction) || 0, true, req.headers["x-vercel-ip-country"]));
+      return res.status(200).json(snapshot(r, Number(body.sinceAction) || 0, true, req.headers["x-vercel-ip-country"], String(req.headers["x-forwarded-for"] || "").split(",")[0].trim()));
     }
     if (body.kind === "hello" || body.kind === "action") {
       if (!rateOk(req, "action", 300, 60000))
@@ -136,7 +136,7 @@ module.exports = async (req, res) => {
         }
       }
       if (added || body.bye) wake(r);
-      return res.status(200).json(snapshot(r, Number(body.sinceAction) || 0, false, req.headers["x-vercel-ip-country"]));
+      return res.status(200).json(snapshot(r, Number(body.sinceAction) || 0, false, req.headers["x-vercel-ip-country"], String(req.headers["x-forwarded-for"] || "").split(",")[0].trim()));
     }
     return res.status(400).json({ok:false, error:"bad kind"});
   }
@@ -146,7 +146,7 @@ module.exports = async (req, res) => {
     if (!CODE_RE.test(code)) return res.status(400).json({ok:false, error:"bad code"});
     const r = getRoom(code, false);
     if (!r) return res.status(200).json({ok:true, stateMsg:null, people:0,
-      actions:[], actionSeq:0, epoch:0, session:"", hostAlive:false, serverTs:Date.now(), country:req.headers["x-vercel-ip-country"] || ""});
+      actions:[], actionSeq:0, epoch:0, session:"", hostAlive:false, serverTs:Date.now(), country:req.headers["x-vercel-ip-country"] || "", ip:String(req.headers["x-forwarded-for"] || "").split(",")[0].trim()});
     const sinceSeq = Number(q.sinceSeq) || 0;
     const sinceAction = Number(q.sinceAction) || 0;
     const guestId = String(q.guestId || "").slice(0, 80);
@@ -168,7 +168,7 @@ module.exports = async (req, res) => {
     }
     touchGuest();
     const isHost = q.host === "1";
-    return res.status(200).json(snapshot(r, sinceAction, isHost, req.headers["x-vercel-ip-country"]));
+    return res.status(200).json(snapshot(r, sinceAction, isHost, req.headers["x-vercel-ip-country"], String(req.headers["x-forwarded-for"] || "").split(",")[0].trim()));
   }
   return res.status(405).json({ok:false, error:"GET or POST"});
 };
