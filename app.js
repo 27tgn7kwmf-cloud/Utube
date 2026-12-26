@@ -38,6 +38,7 @@ function parseTime(v) {
   const m = String(v).match(/(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?/);
   return m ? (+(m[1]||0))*3600 + (+(m[2]||0))*60 + (+(m[3]||0)) : 0;
 }
+const isHost = (host, domain) => host === domain || host.endsWith("." + domain);
 function parseLink(text) {
   const raw = extractUrl(text);
   if (!raw) return null;
@@ -48,39 +49,39 @@ function parseLink(text) {
   const out = (hosting, id, extra) => Object.assign({hosting, id, url: raw, start, title: ""}, extra || {});
   let m;
   if (/\.(mp4|webm|mov|m4v|ogv|mkv|avi|wmv|flv)(\?|$)/i.test(raw) &&
-      !host.endsWith("wikimedia.org") && !host.endsWith("wikipedia.org"))
+      !isHost(host, "wikimedia.org") && !isHost(host, "wikipedia.org"))
     return out("file", raw, {kind:"file"});
   if (/\.m3u8(\?|$)/i.test(raw)) return out("file", raw, {kind:"hls"});
   if (host === "youtu.be") { const id = p.slice(1).split("/")[0];
     return /^[\w-]{6,}$/.test(id) ? out("youtube", id, q.get("list") ? {playlist:q.get("list")} : null)
       : (q.get("list") ? out("youtube", "", {playlist:q.get("list")}) : null); }
-  if (host.endsWith("youtube.com") || host === "youtube-nocookie.com") {
+  if (isHost(host, "youtube.com") || host === "youtube-nocookie.com") {
     const pl = q.get("list") ? {playlist:q.get("list")} : null;
     if (q.get("v")) return out("youtube", q.get("v"), pl);
     if ((m = p.match(/^\/(shorts|embed|live|v)\/([\w-]{6,})/))) return out("youtube", m[2], pl);
     if (q.get("list")) return out("youtube", "", pl);
     return null;
   }
-  if (host.endsWith("vimeo.com")) {
+  if (isHost(host, "vimeo.com")) {
     if ((m = p.match(/(\d{5,})/))) return out("vimeo", m[1], {hash: q.get("h") || ""});
     return null;
   }
-  if (host.endsWith("dailymotion.com") || host === "dai.ly") {
+  if (isHost(host, "dailymotion.com") || host === "dai.ly") {
     if ((m = p.match(/\/video\/([a-z0-9]+)/i)) || (m = p.match(/^\/([a-z0-9]+)/i))) return out("dailymotion", m[1]);
     return null;
   }
-  if (host.endsWith("twitch.tv")) {
+  if (isHost(host, "twitch.tv")) {
     if ((m = p.match(/^\/videos\/(\d+)/))) return out("twitch", m[1], {kind:"vod"});
     if ((m = p.match(/^\/([a-z0-9_]+)/i)) &&
         !/^(directory|settings|subscriptions|inventory|wallet|drops|search|login|signup)$/i.test(m[1]))
       return out("twitch", m[1], {kind:"live"});
     return null;
   }
-  if (host.endsWith("tiktok.com")) {
+  if (isHost(host, "tiktok.com")) {
     if ((m = p.match(/\/video\/(\d+)/))) return out("tiktok", m[1]);
     return out("tiktok", "", {short: raw});
   }
-  if (host.endsWith("rutube.ru")) {
+  if (isHost(host, "rutube.ru")) {
     if ((m = p.match(/\/video\/([a-f0-9]{16,})/i))) return out("rutube", m[1], {priv: q.get("p") || ""});
     return null;
   }
@@ -96,56 +97,56 @@ function parseLink(text) {
       return out("vk", m[2] + "_" + m[3], {kind: m[1], hash});
     return null;
   }
-  if (host.endsWith("ok.ru")) {
+  if (isHost(host, "ok.ru")) {
     if ((m = p.match(/\/(?:video|live)\/(\d+)/))) return out("ok", m[1]);
     return null;
   }
-  if (host.endsWith("odysee.com")) return out("odysee", p.replace(/^\//, ""));
-  if (host.endsWith("rumble.com")) {
+  if (isHost(host, "odysee.com")) return out("odysee", p.replace(/^\//, ""));
+  if (isHost(host, "rumble.com")) {
     if ((m = p.match(/\/embed\/(v[a-z0-9]+)/i))) return out("rumble", m[1]);
     return out("rumble", "", {page: raw});
   }
-  if (host.endsWith("bitchute.com")) {
+  if (isHost(host, "bitchute.com")) {
     if ((m = p.match(/\/video\/([\w-]+)/))) return out("bitchute", m[1]);
     return null;
   }
-  if (host.endsWith("streamable.com")) return out("streamable", p.replace(/^\//, "").split("/")[0]);
-  if (host.endsWith("archive.org")) {
+  if (isHost(host, "streamable.com")) return out("streamable", p.replace(/^\//, "").split("/")[0]);
+  if (isHost(host, "archive.org")) {
     if ((m = p.match(/\/(?:details|embed)\/([^/?#]+)/))) return out("archive", decodeURIComponent(m[1]));
     return null;
   }
-  if (host.endsWith("ted.com")) {
+  if (isHost(host, "ted.com")) {
     if ((m = p.match(/\/talks\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?([\w-]+)/i))) return out("ted", m[1]);
     return null;
   }
-  if (host.endsWith("nicovideo.jp") || host === "nico.ms") {
+  if (isHost(host, "nicovideo.jp") || host === "nico.ms") {
     if ((m = p.match(/\/(?:watch\/)?((?:sm|nm|so)?\d+)/))) return out("niconico", m[1]);
     return null;
   }
-  if (host.endsWith("bilibili.com") || host === "b23.tv") {
+  if (isHost(host, "bilibili.com") || host === "b23.tv") {
     if ((m = p.match(/\/(BV[\w]+)/))) return out("bilibili", m[1]);
     if ((m = p.match(/\/av(\d+)/))) return out("bilibili", "av" + m[1]);
     return out("bilibili", "", {short: raw});
   }
-  if (host.endsWith("youku.com")) {
+  if (isHost(host, "youku.com")) {
     if ((m = p.match(/id_([\w=]+)/))) return out("youku", m[1]);
     return null;
   }
-  if (host.endsWith("facebook.com") || host === "fb.watch") return out("facebook", "", {page: raw});
-  if (host.endsWith("instagram.com")) {
+  if (isHost(host, "facebook.com") || host === "fb.watch") return out("facebook", "", {page: raw});
+  if (isHost(host, "instagram.com")) {
     if ((m = p.match(/\/(?:reel|p|tv)\/([\w-]+)/))) return out("instagram", m[1]);
     return null;
   }
-  if (host === "x.com" || host.endsWith("twitter.com")) {
+  if (host === "x.com" || isHost(host, "twitter.com")) {
     if ((m = p.match(/\/status\/(\d+)/))) return out("x", m[1]);
     return null;
   }
-  if (host.endsWith("kick.com")) {
+  if (isHost(host, "kick.com")) {
     const ch = p.replace(/^\//, "").split("/")[0];
     return ch && !/^(categories|following|search|login|signup)$/i.test(ch)
       ? out("kick", ch, {kind:"live"}) : null;
   }
-  if (host.endsWith("wikimedia.org") || host.endsWith("wikipedia.org")) {
+  if (isHost(host, "wikimedia.org") || isHost(host, "wikipedia.org")) {
     if ((m = p.match(/File:([^/?#]+)/))) return out("wikimedia", decodeURIComponent(m[1]));
     return null;
   }
@@ -534,7 +535,7 @@ function sanitizeState(raw, code) { // every transport, before anything renders
     playing: !!raw.playing,
     anchorPos: Math.max(0, Math.min(1e7, Number(raw.anchorPos) || 0)),
     anchorAt: Number.isFinite(Number(raw.anchorAt)) ? Number(raw.anchorAt) : Date.now(),
-    hostOnly: !!raw.hostOnly, seq,
+    hostOnly: !!raw.hostOnly, ended: !!raw.ended, seq,
     lastActionId: String(raw.lastActionId || "").slice(0, 80),
     ackIds: (Array.isArray(raw.ackIds) ? raw.ackIds : []).slice(-20)
       .map(x => String(x).slice(0, 80)),
@@ -1379,6 +1380,7 @@ function applyAction(a, fromHost, fromName) {
       break; }
     case "start":
       if (!S.video) break;
+      if (S.ended) { S.anchorPos = 0; S.anchorAt = now; S.ended = false; S.playing = true; break; }
       lastStartAt = Date.now();
       S.anchorPos = roomPos(now); S.anchorAt = now; S.playing = true;
       break;
@@ -1390,10 +1392,13 @@ function applyAction(a, fromHost, fromName) {
         embedApi(S.video.hosting, "seek", S.anchorPos);
       lastPauseAt = Date.now(); ytForcePlayUntil = 0; ytPrimed = false; ytPendingPrime = null;
       break;
+    case "ended":
+      S.playing = false; S.anchorPos = Math.max(0, a.pos || roomPos(now)); S.anchorAt = now; S.ended = true;
+      break;
     case "seek":
       if (!Number.isFinite(a.pos)) break;
       S.anchorPos = Math.max(0, a.pos);
-      S.anchorAt = now;
+      S.anchorAt = now; S.ended = false;
       if (S.video && S.video.hosting === "vk" && vkPlayer && vkReady)
         try { vkPlayer.seek(S.anchorPos); } catch {}
       if (S.video && ["rutube","vimeo"].includes(S.video.hosting))
@@ -2042,7 +2047,9 @@ function applyPlayer(force) {
         hls.loadSource(src); hls.attachMedia(el); // loadedmetadata -> seekPlay above
       });
     } else if (el.readyState >= 1) seekPlay();
-    el.onended = () => { if (me.host && S && S.queue.length) applyAction({type:"queueNext"}, true); };
+    el.onended = () => { if (!me.host || !S) return;
+      if (S.queue.length) applyAction({type:"queueNext"}, true);
+      else applyAction({type:"ended", pos: el.duration || roomPos(Date.now())}, true); };
     el.onerror = () => { if (!el.dataset.src) return; // stale error from a detached/switched stream
       const code = el.error ? el.error.code : 0;
       setDiag({error:"media error " + code,
@@ -2318,7 +2325,7 @@ function renderPlayButtons() {
   const showStart = !S.playing || localPaused;
   $("startBtn").classList.toggle("hidden", !showStart);
   $("pauseBtn").classList.toggle("hidden", showStart);
-  const label = localPaused ? "▶ Играть" : S.anchorPos > 1 ? "▶ Продолжить" : "▶ Старт";
+  const label = S.ended ? "↻ Ещё раз" : localPaused ? "▶ Играть" : S.anchorPos > 1 ? "▶ Продолжить" : "▶ Старт";
   $("startBtn").classList.toggle("pulse", localPaused);
   if (localPaused) note("Нажми «▶ Играть» — смотреть вместе с места комнаты.");
   else if ($("frameNote").textContent.startsWith("Нажми «▶ Играть»")) note("");
@@ -2389,6 +2396,11 @@ function renderAll() {
   $("syncBtn").disabled = !S.video; // Sync only fixes your own player: always allowed
   $("mirrorNextBtn").classList.toggle("hidden", !(S.video && ytUsesMirror(S.video)));
   renderPlayButtons();
+  const st = $("playStatus");
+  if (st) { const approx = S.video && !["youtube","file","wikimedia","vk","rutube","vimeo"].includes(S.video.hosting);
+    st.textContent = !S.video ? "" : (S.ended ? "■ закончилось" :
+      S.playing ? "▶ играет" : "❚❚ пауза") + (approx ? " · синхронизация приблизительная" : "") +
+      (pendingAcks.size ? " · синхронизация…" : ""); }
   renderPeople(); renderQueue(); renderChat(); applyPlayer(false); updateHostChips();
 }
 
@@ -2458,7 +2470,6 @@ let searchSeq = 0;
 const searchCache = new Map(); // query+sites -> {at, results, failed}
 function renderSearchResults(results, metaText) {
   $("searchMeta").textContent = metaText;
-  if (results.length) $("searchMeta").scrollIntoView({behavior:"smooth", block:"nearest"});
   const box = $("results"); box.innerHTML = "";
   results.forEach(r => {
     const d = document.createElement("div"); d.className = "result";
@@ -3440,6 +3451,9 @@ function init() {
       if (!S) createRoom(null);
       stageWithSources({...v});
     }));
+  $("volume").oninput = e => { const v = e.target.value / 100;
+    const el = $("nativeVideo"); el.volume = v; el.muted = v === 0;
+    try { ytPlayer && ytPlayer.setVolume && ytPlayer.setVolume(e.target.value); } catch {} };
   $("leaveBtn").onclick = leaveRoom;
   $("logoLink").onclick = e => { e.preventDefault();
     if (S && !$("room").classList.contains("hidden")) leaveRoom();

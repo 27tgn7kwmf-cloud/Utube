@@ -10,6 +10,8 @@ vm.runInContext(fs.readFileSync(__dirname + "/app.js", "utf8"), ctx);
 
 assert.strictEqual(ctx.parseLink("https://youtu.be/aqz-KE-bpKQ").id, "aqz-KE-bpKQ");
 assert.strictEqual(ctx.parseLink("https://vkvideo.ru/video-123_456").id, "-123_456");
+assert.notStrictEqual(ctx.parseLink("https://notyoutube.com/watch?v=aqz-KE-bpKQ").hosting, "youtube");
+assert.strictEqual(ctx.parseLink("https://music.youtube.com/watch?v=aqz-KE-bpKQ").id, "aqz-KE-bpKQ");
 assert.ok(ctx.titleMatchScore("Big Buck Bunny", "Big Buck Bunny 4K Official") >= 0.5);
 assert.ok(ctx.titleMatchScore("Big Buck Bunny", "Big Buck Bunny Trailer") < 0.5);
 // ReDoS regression: hostile long text must stay fast.
