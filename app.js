@@ -174,7 +174,7 @@ function embedUrl(v, opts) {
     case "vk": { const [oid, id] = String(v.id).split("_");
       const ext = v.kind === "clip" ? "clip_ext.php" : "video_ext.php";
       const hash = /^[a-z0-9]+$/i.test(v.hash || "") ? `&hash=${v.hash}` : "";
-      return `https://vkvideo.ru/${ext}?oid=${encodeURIComponent(oid || "")}&id=${encodeURIComponent(id || "")}&hd=2&autoplay=${ap}&t=${t}${hash}`; }
+      return `https://vkvideo.ru/${ext}?oid=${encodeURIComponent(oid || "")}&id=${encodeURIComponent(id || "")}&hd=2&autoplay=${ap}&js_api=1&t=${t}${hash}`; }
     case "ok": return `https://ok.ru/videoembed/${encodeURIComponent(v.id)}?autoplay=${ap}`;
     case "peertube": { try { const u = new URL(v.page || v.id); if (u.protocol !== "https:") return "";
       const id = u.pathname.split("/").filter(Boolean).pop();
@@ -1354,6 +1354,8 @@ function applyAction(a, fromHost, fromName) {
       if (!Number.isFinite(a.pos)) break;
       S.anchorPos = Math.max(0, a.pos);
       S.anchorAt = now;
+      if (S.video && S.video.hosting === "vk" && vkPlayer && vkReady)
+        try { vkPlayer.seek(S.anchorPos); } catch {}
       break;
     case "queueAdd": { const v = sanitizeVideo(a.video);
       if (v && !isOwnUtubeVideo(v) && S.queue.length < 100) S.queue.push(v); break; }
@@ -1707,10 +1709,10 @@ function enforcePlayState() {
     try {
       if (!S.playing) vkPlayer.pause();
       else {
-        vkPlayer.getCurrentTime(cur => {
-          if (typeof cur === "number" && Math.abs(cur - roomPos(Date.now())) > 3)
-            try { vkPlayer.seek(roomPos(Date.now())); } catch {}
-        });
+        const cur = Number(vkPlayer.getCurrentTime());
+        if (cur > 0 && Math.abs(cur - roomPos(Date.now())) > 3)
+          vkPlayer.seek(roomPos(Date.now()));
+        setDiag({player:"playing (VK API)"});
         vkPlayer.play();
       }
     } catch {}
@@ -2051,6 +2053,7 @@ function bindVkPlayer(fr, src) {
         vkPlayer.on("inited", () => { vkReady = true;
           setDiag({player:"VK API ready"}); enforcePlayState(); });
         vkPlayer.on("started", () => setDiag({player:"playing (VK API)"}));
+        vkPlayer.on("resumed", () => setDiag({player:"playing (VK API)"}));
         vkPlayer.on("paused", () => setDiag({player:"paused (VK API)"}));
       } catch { vkPlayer = null; }
     });
