@@ -3412,6 +3412,7 @@ function init() {
 
   const startWith = text => {
     if (!S || !$("lobby").classList.contains("hidden")) createRoom(null);
+    $("roomInput").value = text;
     handleInput(text);
   };
   $("mainGo").onclick = () => startWith($("mainInput").value);
