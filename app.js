@@ -1384,6 +1384,10 @@ function applyAction(a, fromHost, fromName) {
       break;
     case "pause":
       S.anchorPos = roomPos(now); S.anchorAt = now; S.playing = false;
+      if (S.video && S.video.hosting === "vk" && vkPlayer && vkReady)
+        try { vkPlayer.seek(S.anchorPos); } catch {}
+      if (S.video && ["rutube","vimeo"].includes(S.video.hosting))
+        embedApi(S.video.hosting, "seek", S.anchorPos);
       lastPauseAt = Date.now(); ytForcePlayUntil = 0; ytPrimed = false; ytPendingPrime = null;
       break;
     case "seek":
@@ -2218,7 +2222,7 @@ function syncLocalPlayer() {
           lastSeekAt = now; ytPlayer.seekTo(pos, true);
           try { ytPlayer.setPlaybackRate(1); } catch {}
         } else if (!liveYt && Math.abs(drift) > 0.35 && ytPlayer.getPlayerState() === 1) {
-          try { ytPlayer.setPlaybackRate(drift > 0 ? 1.25 : 0.75); } catch {}
+          try { ytPlayer.setPlaybackRate(drift > 0 ? 1.08 : 0.92); } catch {}
         } else { try { if (ytPlayer.getPlaybackRate() !== 1) ytPlayer.setPlaybackRate(1); } catch {} }
         if (ytPrimed) { try { ytPlayer.seekTo(pos, true); ytPlayer.unMute(); } catch {} ytPrimed = false; }
         if (ytPlayer.getPlayerState() !== 1 && ytPlayer.getPlayerState() !== 3 && now - lastGuestPlayAt > 1000) {
@@ -3601,6 +3605,8 @@ function init() {
       ? fmtTime(roomPos(Date.now())) + (S.playing ? " ▶" : " ❚❚")
       : now.toTimeString().slice(0,5);
     if ($("clockText").textContent !== ct) $("clockText").textContent = ct;
+    const hc = location.hash.replace("#","").trim().toUpperCase();
+    if (/^[A-Z0-9]{4,8}$/.test(hc) && S && S.code !== hc && !$("room").classList.contains("hidden")) joinRoom(hc);
     if (!S || document.hidden) return; // lobby/hidden: clock only, no sync churn
     try { syncLocalPlayer(); updateProgress(); renderPlayButtons(); }
     catch { diagErrors++; }
