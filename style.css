@@ -236,3 +236,8 @@ input[type=checkbox]{accent-color:#e5e5e5;width:20px;height:20px}
 .brand{cursor:pointer;text-decoration:none;color:inherit}.brand:hover .logo{text-decoration:underline}.brand:focus-visible{outline:1px solid #e5e5e5;outline-offset:2px}
 button,.btnlink{font-size:13px}
 .controls>button{font-size:13px;min-height:44px}
+
+body{font-family:var(--mono);font-size:14px;line-height:1.7;-webkit-font-smoothing:antialiased}
+h2{font-size:.75rem;text-transform:uppercase;letter-spacing:.08em;color:#737373}
+a:hover{text-underline-offset:4px}
+.logo{font-size:1.25rem;letter-spacing:-.02em}

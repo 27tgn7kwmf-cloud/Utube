@@ -3390,9 +3390,10 @@ function initGeoIcon() {
         j ? ctx.lineTo(px,py) : ctx.moveTo(px,py);
       });
       ctx.closePath();
-      ctx.fillStyle = k % 2 ? "#737373" : "#e5e5e5";
-      ctx.fill();
+      ctx.fillStyle = "rgba(26,26,26,0.35)"; ctx.fill();
+      ctx.strokeStyle = "#e5e5e5"; ctx.lineWidth = 1; ctx.lineJoin = "round"; ctx.stroke();
     });
+    ctx.fillStyle = "#737373"; ctx.beginPath(); ctx.arc(28,28,1,0,Math.PI*2); ctx.fill();
     if (!reduced) requestAnimationFrame(draw);
   }
   requestAnimationFrame(draw);
