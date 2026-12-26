@@ -1220,6 +1220,8 @@ function joinRoom(code, opts) {
       const r = await fetch("https://utube-room.vercel.app/api/room?code=" + code +
         "&guestId=" + encodeURIComponent(me.id) + "&wait=0&sinceAction=999999999",
         {signal: AbortSignal.timeout(6000)}).then(x => x.ok ? x.json() : null);
+      if (r && !r.hostAlive && Date.now() - lastStateAt > 20000)
+        setNetStatus("error", "● хост офлайн — ждём возвращения");
       if (r && r.stateMsg && r.stateMsg.state && r.stateMsg.state.code === code &&
           acceptState({state:r.stateMsg.state, people:r.people})) lastStateAt = Date.now();
     } catch {}
