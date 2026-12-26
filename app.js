@@ -3442,6 +3442,7 @@ function init() {
       if (isFinite(el.duration)) el.currentTime = roomPos(Date.now());
       el.muted = false; el.play().catch(()=>{}); return;
     }
+    if (S.playing && localPlayerPaused()) { resumeLocalPlayer(); return; }
     if (S.playing) sendAction({type:"pause"});
     else { primeYouTube(S.video); sendAction({type:"start"}); }
   });
