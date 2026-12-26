@@ -1096,10 +1096,9 @@ function joinRoom(code, opts) {
   lastSeq = -1; clockOffset = 0; guestSession = ""; lastStateAt = Date.now();
   pendingAcks.forEach(e => clearTimeout(e.timer)); pendingAcks.clear();
   if (!rejoin) { S = {code, session:"", video:null, sources:[], queue:[], chat:[],
-    playing:false, anchorPos:0, anchorAt:Date.now(), hostOnly:false, seq:0,
+    playing:false, anchorPos:0, anchorAt:Date.now(), hostOnly:true, seq:0,
     lastActionId:"", ackIds:[]}; peopleCount = 1; stopAllPlayers(); appliedKey = ""; }
   try { peer && peer.destroy(); } catch {} peer = null; hostConn = null; conns = [];
-  $("joinCode").value = code;
   $("joinRetry").classList.add("hidden");
   const status = t => { if (rejoin) setNetStatus("connecting", "● " + t); else lobbyMsg(t); };
   status("Входим в комнату " + code + "…");
@@ -3319,13 +3318,10 @@ function initLibrary() {
   open = false; // lobby stays compact; user opens library explicitly
   setOpen(open);
   window.__openLibrary = () => setOpen(true);
-  $("libraryAddUrl").onclick = () => addLibraryFromUrl($("libraryUrl").value);
+  $("libraryAddUrl").onclick = () => { const v = $("libraryUrl").value.trim();
+    if (v.includes("#EXT") || v.includes("\n")) { if (ingestLibraryText(v, "", "pasted text")) $("libraryUrl").value = ""; }
+    else addLibraryFromUrl(v); };
   $("libraryUrl").onkeydown = e => { if (e.key === "Enter") addLibraryFromUrl(e.target.value); };
-  $("libraryAddText").onclick = () => {
-    const t = $("libraryText").value.trim();
-    if (!t) { libraryMsg("Сначала вставь текст плейлиста."); return; }
-    if (ingestLibraryText(t, "", "pasted text")) $("libraryText").value = "";
-  };
   $("libraryFile").onchange = async e => {
     const f = e.target.files && e.target.files[0]; if (!f) return;
     if (f.size > 5000000) { libraryMsg("Файл больше 5 МБ — обрежь плейлист и попробуй снова.");
@@ -3346,8 +3342,6 @@ function initLibrary() {
     sendAction({type:"queueAddMany", videos:rows.map(entryVideo)});
     libraryMsg(`В очереди ${rows.length} видео${filteredLibrary().length > 50 ? " (первые 50 из отфильтрованного списка)" : ""}.`);
   };
-  $("libraryClear").onclick = () => { library = {name:"", entries:[], sourceId:"", sourceName:""};
-    saveLibrary(); renderLibrary(); libraryMsg("Библиотека очищена с этого устройства."); };
 }
 
 function playerDuration() {
@@ -3434,18 +3428,23 @@ function init() {
     $("roomInput").value = text;
     handleInput(text);
   };
-  $("mainGo").onclick = () => startWith($("mainInput").value);
+  $("topLoad").onclick = async () => {
+    const src = $("topSource").value;
+    const queries = ["новости","музыка","кино","спорт","природа"];
+    const q = queries[Math.floor(Math.random()*queries.length)];
+    $("topList").textContent = "Загружаю…";
+    try { const rows = await SEARCHERS[src](q);
+      $("topList").innerHTML = rows.slice(0,10).map((r,i) =>
+        `<div class="row"><span>${esc(r.title)}</span><button data-top="${i}">▶</button></div>`).join("");
+      $("topList").querySelectorAll("[data-top]").forEach(b =>
+        b.onclick = () => startWith(rows[+b.dataset.top].url));
+    } catch { $("topList").textContent = "Источник не ответил."; } };
+  $("mainGo").onclick = () => { const v = $("mainInput").value.trim();
+    if (/^[A-Za-z0-9]{6}$/.test(v)) joinRoom(v.toUpperCase()); else startWith(v); };
   $("mainInput").onkeydown = e => { if (e.key === "Enter") startWith(e.target.value); };
   $("roomGo").onclick = () => handleInput($("roomInput").value);
   $("roomInput").onkeydown = e => { if (e.key === "Enter") handleInput(e.target.value); };
-  $("joinBtn").onclick = () => {
-    const code = $("joinCode").value.trim().toUpperCase() || hashCode();
-    if (!code) { lobbyMsg("Введи код комнаты."); return; }
-    lobbyMsg("Входим в комнату " + code + "…");
-    joinRoom(code);
-  };
-  $("joinCode").onkeydown = e => { if (e.key === "Enter") joinRoom(e.target.value); };
-  $("joinRetry").onclick = () => joinRoom(lastJoinCode || $("joinCode").value);
+  $("joinRetry").onclick = () => joinRoom(lastJoinCode);
   $("rejoinBtn").onclick = () => {
     const code = localStorage.getItem("utube-last-room") || "";
     if (!code) return;
@@ -3467,21 +3466,9 @@ function init() {
     history.replaceState(null, "", location.pathname); };
   const warnNotReady = () => { if (me.host && !roomReady)
     note("Комната ещё не онлайн — дождись «● онлайн», прежде чем гости откроют ссылку."); };
-  $("roomCode").onclick = e => { if (!S) return; copyText(S.code, e.target);
-    note("Код комнаты скопирован: " + S.code); };
-  $("shareBtn").onclick = async e => {
-    if (!S) return;
-    warnNotReady();
+  $("roomCode").onclick = e => { if (!S) return;
     const url = location.origin + location.pathname + "#" + S.code;
-    const data = {title: "Utube room " + S.code, text: "Watch together — Utube room " + S.code, url};
-    if (navigator.share && (!navigator.canShare || navigator.canShare(data))) {
-      try { await navigator.share(data); return; }
-      catch (err) { if (err && err.name === "AbortError") return; }
-    }
-    copyText(url, e.target);
-    note("Ссылка-приглашение скопирована: " + url + (me.host && !roomReady
-      ? " — room not online yet, wait for “● online”." : ""));
-  };
+    copyText(url, e.target); note("Ссылка комнаты скопирована: " + url); };
   document.addEventListener("pointerdown", e => {
     const now = Date.now(); if (now - lastTapAt < 300) return; lastTapAt = now;
     const t = e.target.closest && e.target.closest("button,input,select,a,label");
@@ -3627,9 +3614,7 @@ function init() {
     $("handS").style.transform = `rotate(${s*6}deg)`;
     $("handM").style.transform = `rotate(${m*6}deg)`;
     $("handH").style.transform = `rotate(${h*30}deg)`;
-    const ct = S && S.video
-      ? fmtTime(roomPos(Date.now())) + (S.playing ? " ▶" : " ❚❚")
-      : now.toTimeString().slice(0,5);
+const ct = now.toTimeString().slice(0,8);
     if ($("clockText").textContent !== ct) $("clockText").textContent = ct;
     const hc = location.hash.replace("#","").trim().toUpperCase();
     if (/^[A-Z0-9]{4,8}$/.test(hc) && S && S.code !== hc && !$("room").classList.contains("hidden")) joinRoom(hc);

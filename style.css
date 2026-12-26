@@ -241,3 +241,6 @@ body{font-family:var(--mono);font-size:14px;line-height:1.7;-webkit-font-smoothi
 h2{font-size:.75rem;text-transform:uppercase;letter-spacing:.08em;color:#737373}
 a:hover{text-underline-offset:4px}
 .logo{font-size:1.25rem;letter-spacing:-.02em}
+
+#queueBox,#chatBox{border-top:1px solid #222;border-bottom:1px solid #222;padding:1rem 0;margin:1.5rem 0}
+#queueBox h2,#chatBox h2{color:#737373;text-transform:uppercase;letter-spacing:.08em;font-size:.75rem}
