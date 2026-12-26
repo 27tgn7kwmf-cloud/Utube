@@ -2299,6 +2299,7 @@ function renderPlayButtons() {
   const label = localPaused ? "▶ Играть" : S.anchorPos > 1 ? "▶ Продолжить" : "▶ Старт";
   $("startBtn").classList.toggle("pulse", localPaused);
   if (localPaused) note("Нажми «▶ Играть» — смотреть вместе с места комнаты.");
+  else if ($("frameNote").textContent.startsWith("Нажми «▶ Играть»")) note("");
   if ($("startBtn").textContent !== label) $("startBtn").textContent = label;
   // Local resume is always allowed, even for a locked guest: it changes
   // only this device, not the room.
