@@ -246,3 +246,14 @@ a:hover{text-underline-offset:4px}
 #queueBox h2,#chatBox h2{color:#737373;text-transform:uppercase;letter-spacing:.08em;font-size:.75rem}
 
 .geo{color:#737373;font-size:11px}
+
+/* night: modern compact */
+button,.btnlink{border-radius:999px!important;padding:7px 14px!important;min-height:36px!important;font-size:13px!important}
+button::before,button::after,summary::before,summary::after{content:none!important}
+.controls>button{min-height:40px!important;padding:8px 16px!important}
+input,select,textarea{border-radius:12px!important;padding:10px 14px!important}
+#playerBox{border-radius:16px;overflow:hidden}
+.host{border-radius:999px!important}
+main{max-width:640px}
+h2{margin:1.2rem 0 .5rem}
+.row{gap:8px}

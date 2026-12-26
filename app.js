@@ -170,7 +170,7 @@ function embedUrl(v, opts) {
     case "twitch": return v.kind === "vod"
       ? `https://player.twitch.tv/?video=${encodeURIComponent(v.id)}&parent=${encodeURIComponent(parent)}&autoplay=${ap ? "true" : "false"}&time=${t}s`
       : `https://player.twitch.tv/?channel=${encodeURIComponent(v.id)}&parent=${encodeURIComponent(parent)}&autoplay=${ap ? "true" : "false"}`;
-    case "tiktok": return v.id ? `https://www.tiktok.com/embed/v2/${encodeURIComponent(v.id)}` : "";
+    case "tiktok": return v.id ? `https://www.tiktok.com/player/v1/${encodeURIComponent(v.id)}?autoplay=${ap}&muted=1&controls=1&description=1&music_info=1` : "";
     case "rutube": return `https://rutube.ru/play/embed/${encodeURIComponent(v.id)}?autoplay=${ap}&mute=1&start=${t}${v.priv ? "&p=" + encodeURIComponent(v.priv) : ""}`;
     case "vk": { const [oid, id] = String(v.id).split("_");
       const ext = v.kind === "clip" ? "clip_ext.php" : "video_ext.php";
