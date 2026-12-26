@@ -61,7 +61,7 @@ footer{max-width:640px;margin:0 auto;padding:14px 12px 26px;color:var(--mut);fon
 @media(prefers-reduced-motion:reduce){#handS{display:none}}
 
 /* minimal nerdy pass + tap hardening (Firefox iOS) */
-:root{--mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace}
+:root{--mono:"JetBrains Mono",ui-monospace,"SF Mono",Menlo,Consolas,monospace}
 html{-webkit-tap-highlight-color:transparent}
 button,input,select,a,label{touch-action:manipulation;-webkit-tap-highlight-color:transparent}
 button{user-select:none;-webkit-user-select:none;font-family:inherit}
