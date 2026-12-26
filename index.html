@@ -3,16 +3,16 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Utube — смотреть вместе</title>
+<title>utube.github.io — смотреть вместе</title>
 <meta name="description" content="Минимальный агрегатор видео для совместного просмотра. Вставь ссылку, поделись кодом комнаты, смотри синхронно.">
 <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
 <link rel="preconnect" href="https://www.youtube-nocookie.com">
 <link rel="preconnect" href="https://utube-room.vercel.app">
-<link rel="stylesheet" href="style.css?v=20261226c">
+<link rel="stylesheet" href="style.css?v=20261226e">
 </head>
 <body>
 <header>
-  <div class="logo">U<span>tube</span></div>
+  <div class="logo">utube<span>.github.io</span></div>
   <div id="clock" title="Часы комнаты" role="timer" aria-label="Часы комнаты"><div id="clockFace" aria-hidden="true"><i id="handH"></i><i id="handM"></i><i id="handS"></i><b></b></div><div id="clockText">--:--</div></div>
 </header>
 
@@ -90,6 +90,18 @@
       <div id="sourcesRow"></div>
     </div>
 
+    <div id="queueWrap" class="hidden">
+      <h2>Очередь</h2>
+      <div id="queue"></div>
+      <button type="button" id="playNext" class="hidden">Следующее</button>
+    </div>
+
+    <h2>Чат</h2>
+    <div id="chatLog" role="log" aria-label="Чат комнаты"></div>
+    <div class="row">
+      <input id="chatInput" type="text" maxlength="500" enterkeyhint="send" autocomplete="off" autocapitalize="sentences" placeholder="Сообщение…" aria-label="Сообщение в чат">
+      <button type="button" id="chatSend">Отправить</button>
+    </div>
     <div class="row">
       <input id="roomInput" type="text" inputmode="search" enterkeyhint="go" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"
              placeholder="Ссылка или поиск…" aria-label="Ссылка на видео или слова для поиска">
@@ -105,18 +117,8 @@
     <div id="searchMeta" class="hint small" role="status" aria-live="polite"></div>
     <div id="results"></div>
 
-    <div id="queueWrap" class="hidden">
-      <h2>Очередь</h2>
-      <div id="queue"></div>
-      <button type="button" id="playNext" class="hidden">Следующее</button>
-    </div>
 
-    <h2>Чат</h2>
-    <div id="chatLog" role="log" aria-label="Чат комнаты"></div>
-    <div class="row">
-      <input id="chatInput" type="text" maxlength="500" enterkeyhint="send" autocomplete="off" autocapitalize="sentences" placeholder="Сообщение…" aria-label="Сообщение в чат">
-      <button type="button" id="chatSend">Отправить</button>
-    </div>
+
   </section>
 
   <button type="button" id="libraryToggle" aria-expanded="false" aria-controls="libraryPanel">БИБЛИОТЕКА <span id="libraryCount"></span> <span id="libraryArrow">▸</span></button>
@@ -163,8 +165,8 @@
   </div>
 </main>
 
-<footer>Utube · без аккаунта</footer>
+<footer>utube.github.io · без аккаунта</footer>
 
-<script src="app.js?v=20261226c" defer></script>
+<script src="app.js?v=20261226e" defer></script>
 </body>
 </html>

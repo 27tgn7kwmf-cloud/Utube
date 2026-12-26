@@ -164,7 +164,7 @@ function embedUrl(v, opts) {
     case "youtube":
       if (opts.mirror) return `https://${opts.mirrorHost || MIRROR}/embed/${encodeURIComponent(v.id)}?autoplay=${ap}&start=${t}`;
       return `https://www.youtube-nocookie.com/embed/${encodeURIComponent(v.id)}?autoplay=${ap}&playsinline=1&rel=0&hl=ru&cc_lang_pref=ru&start=${t}`;
-    case "vimeo": return `https://player.vimeo.com/video/${encodeURIComponent(v.id)}?autoplay=${ap}&playsinline=1&dnt=1&title=0&byline=0&portrait=0${v.hash ? "&h=" + encodeURIComponent(v.hash) : ""}#t=${t}s`;
+    case "vimeo": return `https://player.vimeo.com/video/${encodeURIComponent(v.id)}?autoplay=${ap}&playsinline=1&dnt=1&api=1&title=0&byline=0&portrait=0${v.hash ? "&h=" + encodeURIComponent(v.hash) : ""}#t=${t}s`;
     case "dailymotion": return `https://www.dailymotion.com/embed/video/${encodeURIComponent(v.id)}?autoplay=${ap}&start=${t}`;
     case "twitch": return v.kind === "vod"
       ? `https://player.twitch.tv/?video=${encodeURIComponent(v.id)}&parent=${encodeURIComponent(parent)}&autoplay=${ap ? "true" : "false"}&time=${t}s`
@@ -1356,6 +1356,8 @@ function applyAction(a, fromHost, fromName) {
       S.anchorAt = now;
       if (S.video && S.video.hosting === "vk" && vkPlayer && vkReady)
         try { vkPlayer.seek(S.anchorPos); } catch {}
+      if (S.video && ["rutube","vimeo"].includes(S.video.hosting))
+        embedApi(S.video.hosting, "seek", S.anchorPos);
       break;
     case "queueAdd": { const v = sanitizeVideo(a.video);
       if (v && !isOwnUtubeVideo(v) && S.queue.length < 100) S.queue.push(v); break; }
@@ -1718,7 +1720,26 @@ function enforcePlayState() {
     } catch {}
     return;
   }
+  if (v.hosting === "rutube" || v.hosting === "vimeo") {
+    embedApi(v.hosting, S.playing ? "play" : "pause");
+    return;
+  }
   // other embed-only hostings: applyPlayer reloads the frame per state
+}
+function embedApi(hosting, action, pos) {
+  const fr = $("frame"); if (!fr || !fr.contentWindow) return;
+  try {
+    if (hosting === "rutube") {
+      const type = action === "seek" ? "player:setCurrentTime"
+        : action === "play" ? "player:play" : "player:pause";
+      fr.contentWindow.postMessage(JSON.stringify(
+        action === "seek" ? {type, data:{time:pos}} : {type, data:{}}), "*");
+    } else if (hosting === "vimeo") {
+      const method = action === "seek" ? "setCurrentTime" : action;
+      fr.contentWindow.postMessage(JSON.stringify(
+        action === "seek" ? {method, value:pos} : {method}), "https://player.vimeo.com");
+    }
+  } catch {}
 }
 function applyPlayer(force) {
   if (!S || !S.video) { showOnly("stageEmpty"); setDiag({route:"—",player:"—",frame:"—",error:"none"});
@@ -1748,7 +1769,7 @@ function applyPlayer(force) {
   if (ytUsesMirror(v)) resolveYtStream(v.id);
   const identity = v.hosting + ":" + v.id;
   if (identity !== lastPlayerIdentity) { lastPlayerIdentity = identity; playerNonce = 0; }
-  const apiEmbed = v.hosting === "vk"; // VK API drives play/pause/seek in place
+  const apiEmbed = ["vk","rutube","vimeo"].includes(v.hosting); // API drives transport in place
   const key = [v.hosting, v.id, route.adblock, ytFallbackFor === v.id,
                ytUsesMirror(v) && ytStreamFresh(v.id) ? "stream" : "embed", mirrorIdx,
                apiEmbed ? "" : S.playing, apiEmbed ? "" : Math.floor(S.anchorPos),
@@ -2051,7 +2072,9 @@ function bindVkPlayer(fr, src) {
       try {
         vkPlayer = VK.VideoPlayer(fr);
         vkPlayer.on("inited", () => { vkReady = true;
-          setDiag({player:"VK API ready"}); enforcePlayState(); });
+          setDiag({player:"VK API ready"});
+          if (S && S.playing) try { vkPlayer.seek(roomPos(Date.now())); } catch {}
+          enforcePlayState(); });
         vkPlayer.on("started", () => setDiag({player:"playing (VK API)"}));
         vkPlayer.on("resumed", () => setDiag({player:"playing (VK API)"}));
         vkPlayer.on("paused", () => setDiag({player:"paused (VK API)"}));
@@ -2233,6 +2256,11 @@ function syncLocalToRoom() { // this device -> room anchor + room play state, no
   }
   if (v.hosting === "vk" && vkPlayer && vkReady) {
     try { vkPlayer.seek(pos); if (S.playing) vkPlayer.play(); else vkPlayer.pause(); } catch {}
+    return;
+  }
+  if (["rutube","vimeo"].includes(v.hosting)) {
+    embedApi(v.hosting, "seek", pos);
+    embedApi(v.hosting, S.playing ? "play" : "pause");
     return;
   }
   const est = embedEstimatePos();
@@ -3215,7 +3243,7 @@ function initLibrary() {
   };
   toggle.onclick = () => setOpen(panel.classList.contains("hidden"));
   let open = false;
-  try { open = !!localStorage.getItem("utube-library-open") || library.entries.length > 0; } catch {}
+  open = false; // lobby stays compact; user opens library explicitly
   setOpen(open);
   window.__openLibrary = () => setOpen(true);
   $("libraryAddUrl").onclick = () => addLibraryFromUrl($("libraryUrl").value);
