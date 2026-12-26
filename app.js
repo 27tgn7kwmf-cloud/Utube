@@ -1218,9 +1218,16 @@ function joinRoom(code, opts) {
   const fastPoll = setInterval(async () => { // cross-instance backend misses: short poll catches state long-poll missed
     if (gen !== netGen || me.host || !joined) { if (gen !== netGen) clearInterval(fastPoll); return; }
     try {
+      const t0 = Date.now();
       const r = await fetch("https://utube-room.vercel.app/api/room?code=" + code +
         "&guestId=" + encodeURIComponent(me.id) + "&wait=0&sinceAction=999999999",
         {signal: AbortSignal.timeout(6000)}).then(x => x.ok ? x.json() : null);
+      if (r && r.serverTs) { const rtt = Date.now() - t0;
+        const sample = r.serverTs + rtt / 2 - Date.now();
+        if (!window.__rttBest || rtt < window.__rttBest.rtt)
+          window.__rttBest = {rtt, sample};
+        if (Math.abs(sample) < 8000)
+          clockOffset = Math.round(clockOffset * 0.8 + sample * 0.2); }
       if (r && !r.hostAlive && Date.now() - lastStateAt > 20000)
         setNetStatus("error", "● хост офлайн — ждём возвращения");
       if (r && r.stateMsg && r.stateMsg.state && r.stateMsg.state.code === code &&
@@ -3627,9 +3634,11 @@ function init() {
     const hc = location.hash.replace("#","").trim().toUpperCase();
     if (/^[A-Z0-9]{4,8}$/.test(hc) && S && S.code !== hc && !$("room").classList.contains("hidden")) joinRoom(hc);
     if (!S || document.hidden) return; // lobby/hidden: clock only, no sync churn
-    try { syncLocalPlayer(); updateProgress(); renderPlayButtons(); }
+    try { updateProgress(); renderPlayButtons(); }
     catch { diagErrors++; }
   }, 250);
+  setInterval(() => { if (!S || document.hidden) return;
+    try { syncLocalPlayer(); } catch { diagErrors++; } }, 500);
 }
 document.addEventListener("DOMContentLoaded", init);
 }

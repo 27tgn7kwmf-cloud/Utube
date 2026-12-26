@@ -54,7 +54,8 @@ function snapshot(r, sinceAction, includeActions) {
     actionSeq: r.actionSeq,
     epoch: r.epoch,
     session: r.session,
-    hostAlive: Date.now() - r.hostAt < 120000
+    hostAlive: Date.now() - r.hostAt < 120000,
+    serverTs: Date.now()
   };
 }
 const hashSecret = s => crypto.createHash("sha256").update(String(s)).digest("hex");
