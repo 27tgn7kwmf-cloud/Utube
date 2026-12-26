@@ -451,7 +451,7 @@ const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt
 let S = null;            // {code, video, sources[], queue[], chat[], playing, anchorPos, anchorAt, hostOnly, seq, lastActionId}
 const randHex = n => [...crypto.getRandomValues(new Uint8Array(n))]
   .map(b => b.toString(16).padStart(2, "0")).join("");
-let me = {host:false, name:"guest-" + randHex(2), id: randHex(8)};
+let me = {host:false, name:"гость-" + randHex(2), id: randHex(8)};
 let hostSecret = "";       // host only: proves room ownership to the backend
 let backendPeople = 0;     // last people count from own backend (single source when fresh)
 let backendPeopleAt = 0;
@@ -748,6 +748,7 @@ function sendAction(action) {
   // or corrects it. Seq gating stops a stale pre-action state undoing it
   // permanently, and the ack retry below guarantees the host receives it.
   if (["pause","start","seek"].includes(action.type)) applyAction(action, false, me.name);
+  if (action.type === "chat" && S) { S.chat.push({name:me.name, text:String(action.text).slice(0,500)}); renderChat(); }
   const id = makeActionId(me.id, ++actionSeq);
   if (!sendActionRaw(id, action)) {
     note("Ещё нет соединения с хостом — действие не отправлено."); return;
@@ -1392,7 +1393,7 @@ function applyAction(a, fromHost, fromName) {
       break; }
     case "chat":
       { const text = String(a.text ?? "").trim().slice(0,500); if (!text) break;
-        S.chat.push({name: fromHost ? "host" : String(fromName || "guest").slice(0,40), text}); }
+        S.chat.push({name: fromHost ? "хост" : String(fromName || "guest").slice(0,40), text}); }
       S.chat = S.chat.slice(-100);
       break;
     case "hostOnly": if (fromHost) S.hostOnly = !!a.value; break; // guests must not lock the room
@@ -2401,7 +2402,10 @@ const SEARCHERS = {
       if (opts.onRetry) opts.onRetry();
       d = await fetchJson(url, opts.timeout || 7000);
     }
-    return (d.response?.docs || []).map(x => ({hosting:"archive", id:x.identifier,
+    const toks = q.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(t => t.length > 2);
+    return (d.response?.docs || []).filter(x => !toks.length ||
+      toks.some(t => String(x.title || "").toLowerCase().includes(t.slice(0, Math.max(3, t.length - 2)))))
+      .map(x => ({hosting:"archive", id:x.identifier,
       url:"https://archive.org/details/" + x.identifier, start:0, title:x.title || x.identifier,
       thumb:"https://archive.org/services/img/" + x.identifier, meta:"Internet Archive"}));
   },
@@ -2446,10 +2450,12 @@ function renderSearchResults(results, metaText) {
     src.setAttribute("aria-label", "Добавить альтернативным источником: " + r.title);
     src.onclick = () => { sendAction({type:"addSource", video:r});
       (r.alsoOn || []).forEach(a => sendAction({type:"addSource", video:a})); };
-    const que = document.createElement("button"); que.textContent = "+Очередь";
+    const que = document.createElement("button");
     que.setAttribute("aria-label", "Добавить в очередь: " + r.title);
+    const inQ = S && S.queue.some(v => sameVideo(v, r));
+    que.textContent = inQ ? "✓ В очереди" : "+Очередь"; que.disabled = !!inQ;
     que.onclick = () => { sendAction({type:"queueAdd", video:r});
-      que.textContent = "✓ В очереди"; setTimeout(() => que.textContent = "+Очередь", 2000); };
+      que.textContent = "✓ В очереди"; que.disabled = true; };
     acts.append(play, src, que); d.appendChild(acts); box.appendChild(d);
   });
 }
