@@ -6,11 +6,9 @@
 <title>Utube — смотреть вместе</title>
 <meta name="description" content="Минимальный агрегатор видео для совместного просмотра. Вставь ссылку, поделись кодом комнаты, смотри синхронно.">
 <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
-<link rel="preconnect" href="https://www.youtube.com">
 <link rel="preconnect" href="https://www.youtube-nocookie.com">
-<link rel="preconnect" href="https://yt.chocolatemoo53.com">
-<link rel="preconnect" href="https://ntfy.sh">
-<link rel="stylesheet" href="style.css?v=20261226a">
+<link rel="preconnect" href="https://utube-room.vercel.app">
+<link rel="stylesheet" href="style.css?v=20261226b">
 </head>
 <body>
 <header>
@@ -32,14 +30,6 @@
       <button type="button" id="joinBtn">Войти</button>
       <button type="button" id="rejoinBtn" class="hidden">Вернуться</button>
     </div>
-    <details class="mini"><summary>Тест плееров</summary>
-      <div class="tests" aria-label="Тесты воспроизведения">
-        <button type="button" data-test="yt">YouTube</button>
-        <button type="button" data-test="file">MP4</button>
-        <button type="button" data-test="hls">HLS</button>
-        <button type="button" data-test="vimeo">Vimeo</button>
-      </div>
-    </details>
     <div id="lobbyMsg" class="msg" role="status" aria-live="polite"></div>
     <button type="button" id="joinRetry" class="hidden">Повторить вход</button>
   </section>
@@ -59,7 +49,8 @@
         <div id="ytBox" class="hidden"><div id="ytInner"></div></div>
         <video id="nativeVideo" class="hidden" playsinline preload="auto" aria-label="Видеоплеер"></video>
         <iframe id="frame" class="hidden" allowfullscreen
-          allow="autoplay; encrypted-media; picture-in-picture; fullscreen; accelerometer; gyroscope"
+          allow="autoplay; encrypted-media; picture-in-picture; fullscreen"
+          sandbox="allow-scripts allow-same-origin allow-presentation allow-popups"
           referrerpolicy="strict-origin-when-cross-origin" title="Видеоплеер"></iframe>
         <div id="tapLayer" class="hidden"></div>
         <div id="stageEmpty">Вставь ссылку или поищи ниже.</div>
@@ -81,7 +72,7 @@
         <button type="button" id="pauseBtn" class="hidden">❚❚ Пауза</button>
         <button type="button" id="seekBackBtn" title="Назад 10 секунд (гостям тоже, если не включён режим только хоста)">−10</button>
         <button type="button" id="seekFwdBtn" title="Вперёд 10 секунд (гостям тоже, если не включён режим только хоста)">+10</button>
-        <button type="button" id="syncBtn">Синхр.</button>
+        <button type="button" id="syncBtn">Синхронизировать</button>
         <button type="button" id="nextSourceBtn" class="hidden">Далее</button>
         <details class="more"><summary>Ещё</summary>
           <div class="morebox">
@@ -174,6 +165,6 @@
 
 <footer>Utube · без аккаунта</footer>
 
-<script src="app.js?v=20261226a" defer></script>
+<script src="app.js?v=20261226b" defer></script>
 </body>
 </html>
