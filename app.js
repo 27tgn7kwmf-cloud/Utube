@@ -569,6 +569,7 @@ function acceptState(d) {
     if (d.people) { peopleCount = d.people; renderPeople(); }
     return false;
   }
+  if (!clean.video && S.video && clean.session === guestSession) return false; // stale empty state must not kill guest player
   lastSeq = clean.seq;
   const hostTs = clean.hostTs || 0; // host clock, not backend server time
   if (hostTs) { const sample = hostTs - Date.now();
