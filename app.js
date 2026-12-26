@@ -1221,7 +1221,7 @@ function joinRoom(code, opts) {
         if (!r) { await new Promise(d => setTimeout(d, 2000)); continue; }
         if (r.hostAlive) lastStateAt = Date.now();
         if (r.stateMsg && r.stateMsg.state && r.stateMsg.state.code === code &&
-            (joined || r.hostAlive)) { // no ghost rooms from stale backend state
+            (joined || r.hostAlive || r.stateMsg.state.video)) { // cached room: enter and wait for host, never kick guest to lobby
           const d = {state:r.stateMsg.state, people:r.people};
           if (!joined) succeed(d, "room-api");
           else if (acceptState(d)) lastStateAt = Date.now();
