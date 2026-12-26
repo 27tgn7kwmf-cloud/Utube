@@ -234,3 +234,5 @@ select{background:#0a0a0a;color:#e5e5e5;border:1px solid #222;font-family:var(--
 input[type=checkbox]{accent-color:#e5e5e5;width:20px;height:20px}
 
 .brand{cursor:pointer;text-decoration:none;color:inherit}.brand:hover .logo{text-decoration:underline}.brand:focus-visible{outline:1px solid #e5e5e5;outline-offset:2px}
+button,.btnlink{font-size:13px}
+.controls>button{font-size:13px;min-height:44px}
