@@ -164,13 +164,13 @@ function embedUrl(v, opts) {
     case "youtube":
       if (opts.mirror) return `https://${opts.mirrorHost || MIRROR}/embed/${encodeURIComponent(v.id)}?autoplay=${ap}&start=${t}`;
       return `https://www.youtube-nocookie.com/embed/${encodeURIComponent(v.id)}?autoplay=${ap}&playsinline=1&rel=0&hl=ru&cc_lang_pref=ru&start=${t}`;
-    case "vimeo": return `https://player.vimeo.com/video/${encodeURIComponent(v.id)}?autoplay=${ap}&playsinline=1&dnt=1&api=1&title=0&byline=0&portrait=0${v.hash ? "&h=" + encodeURIComponent(v.hash) : ""}#t=${t}s`;
+    case "vimeo": return `https://player.vimeo.com/video/${encodeURIComponent(v.id)}?autoplay=${ap}&muted=1&playsinline=1&dnt=1&api=1&title=0&byline=0&portrait=0${v.hash ? "&h=" + encodeURIComponent(v.hash) : ""}#t=${t}s`;
     case "dailymotion": return `https://www.dailymotion.com/embed/video/${encodeURIComponent(v.id)}?autoplay=${ap}&start=${t}`;
     case "twitch": return v.kind === "vod"
       ? `https://player.twitch.tv/?video=${encodeURIComponent(v.id)}&parent=${encodeURIComponent(parent)}&autoplay=${ap ? "true" : "false"}&time=${t}s`
       : `https://player.twitch.tv/?channel=${encodeURIComponent(v.id)}&parent=${encodeURIComponent(parent)}&autoplay=${ap ? "true" : "false"}`;
     case "tiktok": return v.id ? `https://www.tiktok.com/embed/v2/${encodeURIComponent(v.id)}` : "";
-    case "rutube": return `https://rutube.ru/play/embed/${encodeURIComponent(v.id)}?autoplay=${ap}${v.priv ? "&p=" + encodeURIComponent(v.priv) : ""}`;
+    case "rutube": return `https://rutube.ru/play/embed/${encodeURIComponent(v.id)}?autoplay=${ap}&mute=1&start=${t}${v.priv ? "&p=" + encodeURIComponent(v.priv) : ""}`;
     case "vk": { const [oid, id] = String(v.id).split("_");
       const ext = v.kind === "clip" ? "clip_ext.php" : "video_ext.php";
       const hash = /^[a-z0-9]+$/i.test(v.hash || "") ? `&hash=${v.hash}` : "";
@@ -1565,7 +1565,7 @@ function showOnly(id) {
   stopAllPlayers(id); // hidden players must not keep playing audio
   ["ytBox","nativeVideo","frame","stageEmpty"].forEach(x =>
     $(x).classList.toggle("hidden", x !== id));
-  $("tapLayer").classList.toggle("hidden", id !== "ytBox" && id !== "frame");
+  $("tapLayer").classList.toggle("hidden", id !== "ytBox"); // embeds keep own controls clickable
 }
 function hidePlayerAlert() { const a = $("playerAlert"); if (a) a.classList.add("hidden"); }
 function showPlayerAlert(text, retry) {
