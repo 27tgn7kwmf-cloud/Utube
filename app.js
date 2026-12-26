@@ -989,6 +989,7 @@ function createRoom(code, then) {
   startHostNtfy(code, gen); // backup alongside PeerJS
   startHostRoomApi(code, gen); // primary: own backend long-poll
   broadcast(); // seed backend state so guests can join from it at once
+  if (S.video && S.playing) { primeYouTube(S.video); applyPlayer(true); } // restored host resumes locally
   let thenDone = false;
   const finish = () => { if (!thenDone) { thenDone = true; then && then(); } };
   loadPeer(ok => {
@@ -1327,7 +1328,7 @@ function leaveRoom() {
   try { peer && peer.destroy(); } catch {}
   peer = null; conns = []; hostConn = null;
   stopAllPlayers();
-  if (S && me.host) try { const frozen = {...S}; // keep playing/anchor: return must not rewind guests
+  if (S && me.host) try { const frozen = {...S, anchorPos: roomPos(Date.now()), anchorAt: Date.now()}; // keep playing: return must not rewind guests
     localStorage.setItem("utube-host-snap",
     JSON.stringify({code:S.code, state:frozen})); } catch {}
   if (S) { localStorage.setItem("utube-last-room", S.code);
