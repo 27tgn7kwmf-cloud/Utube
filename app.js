@@ -2799,7 +2799,7 @@ function renderHostChips() {
     const b = document.createElement("button");
     b.type = "button"; b.className = "host" + (custom ? " custom" : "");
     b.dataset.hosting = id; b.setAttribute("role", "listitem");
-    b.innerHTML = `<i class="dot"></i>${esc(name)} <span class="geo">${esc(GEO[id] || "global")}</span> <span class="hstat"></span>`;
+    b.innerHTML = `<i class="dot"></i>${esc(name)} <span class="hstat"></span>`;
 
     b.onclick = () => custom ? pressCustomSource(custom) : pressHosting(id);
     return b;
