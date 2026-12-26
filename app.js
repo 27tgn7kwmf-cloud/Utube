@@ -2177,6 +2177,18 @@ const SEARCHERS = {
       url:"https://archive.org/details/" + x.identifier, start:0, title:x.title || x.identifier,
       thumb:"https://archive.org/services/img/" + x.identifier, meta:"Internet Archive"}));
   },
+  async vk(q) { // via own backend: VK needs an anonymous web token, kept server-side
+    const d = await fetchJson("https://utube-room.vercel.app/api/search?site=vk&q=" +
+      encodeURIComponent(q), 12000);
+    return (d.results || []).map(x => ({...x,
+      meta:"VK Video" + (x.duration ? " · " + fmtTime(x.duration) : "")}));
+  },
+  async ok(q) { // via own backend: OK search page is not CORS-readable
+    const d = await fetchJson("https://utube-room.vercel.app/api/search?site=ok&q=" +
+      encodeURIComponent(q), 12000);
+    return (d.results || []).map(x => ({...x,
+      meta:"OK.ru" + (x.duration ? " · " + fmtTime(x.duration) : "")}));
+  },
   async wikimedia(q) {
     const d = await fetchJson("https://commons.wikimedia.org/w/api.php?action=query&list=search&srsearch=" +
       encodeURIComponent(q + " filetype:video") + "&srnamespace=6&srlimit=10&format=json&origin=*", 6000);
@@ -2211,7 +2223,7 @@ function renderSearchResults(results, metaText) {
   });
 }
 function groupSearchResults(all) {
-  const priority = {youtube:0, peertube:1, archive:2, wikimedia:3};
+  const priority = {youtube:0, vk:1, ok:2, peertube:3, archive:4, wikimedia:5};
   const ordered = [...all].sort((a, b) =>
     (priority[a.hosting] ?? 9) - (priority[b.hosting] ?? 9) ||
     (a._order || 0) - (b._order || 0));
