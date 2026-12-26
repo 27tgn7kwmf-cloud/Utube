@@ -2785,7 +2785,12 @@ const GEO = {youtube:"global",vimeo:"global",dailymotion:"global",twitch:"global
   rumble:"global",bitchute:"global",streamable:"global",archive:"global",ted:"global",
   niconico:"JP",bilibili:"CN",youku:"CN",facebook:"global",instagram:"global",x:"global",
   kick:"global",wikimedia:"global",file:"global"};
+let ipCountry = localStorage.getItem("utubs-country") || "";
+fetch("https://utube-room.vercel.app/api/room?code=ZZGEO&wait=0")
+  .then(r => r.json()).then(d => { if (d.country) { ipCountry = d.country; localStorage.setItem("utubs-country", d.country); renderHostChips(); } })
+  .catch(() => {});
 const visitorGeo = () => {
+  if (ipCountry) return ipCountry;
   const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "";
   if (/Moscow|Kaliningrad|Samara|Yekaterinburg|Novosibirsk|Vladivostok/.test(tz)) return "RU";
   if (/Helsinki/.test(tz)) return "FI";
