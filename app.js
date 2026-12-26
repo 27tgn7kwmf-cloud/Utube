@@ -3440,6 +3440,9 @@ function init() {
       stageWithSources({...v});
     }));
   $("leaveBtn").onclick = leaveRoom;
+  $("logoLink").onclick = e => { e.preventDefault();
+    if (S && !$("room").classList.contains("hidden")) leaveRoom();
+    history.replaceState(null, "", location.pathname); };
   const warnNotReady = () => { if (me.host && !roomReady)
     note("Комната ещё не онлайн — дождись «● онлайн», прежде чем гости откроют ссылку."); };
   $("roomCode").onclick = e => { if (!S) return; copyText(S.code, e.target);

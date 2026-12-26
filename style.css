@@ -232,3 +232,5 @@ summary::before{content:"[ ";color:#737373}
 summary::after{content:" ]";color:#737373}
 select{background:#0a0a0a;color:#e5e5e5;border:1px solid #222;font-family:var(--mono);min-height:44px}
 input[type=checkbox]{accent-color:#e5e5e5;width:20px;height:20px}
+
+.brand{cursor:pointer;text-decoration:none;color:inherit}.brand:hover .logo{text-decoration:underline}.brand:focus-visible{outline:1px solid #e5e5e5;outline-offset:2px}
