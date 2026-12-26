@@ -484,6 +484,8 @@ let lastPauseAt = 0, prevPlaying = null; // manual-pause grace: host tick must n
 let lastStartAt = 0, hostPrevPlayerState = null; // start grace + real 1->2 transition detection
 let playerLoadKey = "", playerLoadLabel = "Player", playerLoaded = false, playerRetried = false;
 let playerCheckTimer = 0, playerStallTimer = 0, playerNonce = 0, frameLoadedSrc = "";
+let vkPlayer = null, vkReady = false, vkBoundSrc = "";
+let embedEst = null; // {identity, startPos, loadedAt, playing} drift estimate for embeds
 let ytFallbackFor = "", ytMirrorOptOutFor = "", ytPlayedFor = "", nativeRecoveries = 0, stageSeq = 0, archiveUpgradingFor = "";
 let playGestureNeeded = false, lastPlayerIdentity = "", resultsPressed = false;
 let guestSample = null; // {cur,at,id} detects a guest seeking inside the player itself
@@ -1701,7 +1703,20 @@ function enforcePlayState() {
     else if (el.paused && el.readyState >= 1) el.play().catch(()=>{});
     return;
   }
-  // embed-only hostings: applyPlayer reloads the frame with autoplay per state
+  if (v.hosting === "vk" && vkPlayer && vkReady) {
+    try {
+      if (!S.playing) vkPlayer.pause();
+      else {
+        vkPlayer.getCurrentTime(cur => {
+          if (typeof cur === "number" && Math.abs(cur - roomPos(Date.now())) > 3)
+            try { vkPlayer.seek(roomPos(Date.now())); } catch {}
+        });
+        vkPlayer.play();
+      }
+    } catch {}
+    return;
+  }
+  // other embed-only hostings: applyPlayer reloads the frame per state
 }
 function applyPlayer(force) {
   if (!S || !S.video) { showOnly("stageEmpty"); setDiag({route:"—",player:"—",frame:"—",error:"none"});
@@ -1731,9 +1746,11 @@ function applyPlayer(force) {
   if (ytUsesMirror(v)) resolveYtStream(v.id);
   const identity = v.hosting + ":" + v.id;
   if (identity !== lastPlayerIdentity) { lastPlayerIdentity = identity; playerNonce = 0; }
+  const apiEmbed = v.hosting === "vk"; // VK API drives play/pause/seek in place
   const key = [v.hosting, v.id, route.adblock, ytFallbackFor === v.id,
                ytUsesMirror(v) && ytStreamFresh(v.id) ? "stream" : "embed", mirrorIdx,
-               S.playing, Math.floor(S.anchorPos), playerNonce].join("|");
+               apiEmbed ? "" : S.playing, apiEmbed ? "" : Math.floor(S.anchorPos),
+               playerNonce].join("|");
   if (!force && key === appliedKey) { enforcePlayState(); return; }
   appliedKey = key;
   enforcePlayState(); // Pause/Start transitions must reach the actual player
@@ -1991,7 +2008,7 @@ function applyPlayer(force) {
     showPlayerAlert("Dailymotion блокирует embed здесь. Используй «След. источник», «Найти источники» в «Ещё» или «Оригинал».", false);
     return;
   }
-  const embedStart = Math.max(0, Math.floor(pos + (S.playing ? 2 : 0))); // embed load lag
+  const embedStart = Math.max(0, Math.floor(pos + (S.playing ? (["vk","ok","rutube"].includes(v.hosting) ? 4 : 2) : 0))); // embed load lag
   let src = embedUrl(v, {start:embedStart, parent:location.hostname, mirror:ytUsesMirror(v),
     mirrorHost:MIRRORS[mirrorIdx],
     autoplay: S.playing});
@@ -2019,7 +2036,30 @@ function applyPlayer(force) {
   if (alreadyLoaded) markPlayerLoaded(embedKey);
   fr.onload = () => { if (fr.dataset.src !== src) return;
     frameLoadedSrc = src; setDiag({frame:"loaded", error:"unknown (embed)"}); markPlayerLoaded(embedKey); };
-  if (fr.dataset.src !== src) { fr.dataset.src = src; fr.src = src; }
+  if (fr.dataset.src !== src) { fr.dataset.src = src; fr.src = src;
+    embedEst = {identity, startPos:embedStart, loadedAt:Date.now(), playing:S.playing};
+    if (v.hosting === "vk") bindVkPlayer(fr, src);
+  }
+}
+function bindVkPlayer(fr, src) {
+  vkReady = false; vkBoundSrc = src;
+  loadScriptFallback(["https://vk.com/js/api/videoplayer.js"],
+    () => typeof VK !== "undefined" && !!VK.VideoPlayer, ok => {
+      if (!ok || vkBoundSrc !== src) return;
+      try {
+        vkPlayer = VK.VideoPlayer(fr);
+        vkPlayer.on("inited", () => { vkReady = true;
+          setDiag({player:"VK API ready"}); enforcePlayState(); });
+        vkPlayer.on("started", () => setDiag({player:"playing (VK API)"}));
+        vkPlayer.on("paused", () => setDiag({player:"paused (VK API)"}));
+      } catch { vkPlayer = null; }
+    });
+}
+function embedEstimatePos() {
+  if (!embedEst) return null;
+  return embedEst.playing
+    ? embedEst.startPos + (Date.now() - embedEst.loadedAt) / 1000
+    : embedEst.startPos;
 }
 function syncLocalPlayer() {
   if (!S || !S.video) return;
@@ -2186,6 +2226,15 @@ function syncLocalToRoom() { // this device -> room anchor + room play state, no
     if (isFinite(el.duration)) el.currentTime = pos;
     if (S.playing) { el.muted = false; el.play().catch(()=>{}); }
     else el.pause();
+    return;
+  }
+  if (v.hosting === "vk" && vkPlayer && vkReady) {
+    try { vkPlayer.seek(pos); if (S.playing) vkPlayer.play(); else vkPlayer.pause(); } catch {}
+    return;
+  }
+  const est = embedEstimatePos();
+  if (est !== null && S.playing && Math.abs(est - pos) < 4) {
+    note("Уже синхронно (оценка ±" + Math.round(Math.abs(est - pos)) + "с) — плеер не перезагружаю.");
     return;
   }
   appliedKey = ""; applyPlayer(true); // embed: reload at room position
@@ -2546,7 +2595,7 @@ async function copyText(t, btn) {
     ta.value = t; document.body.appendChild(ta); ta.select();
     document.execCommand("copy"); ta.remove();
   }
-  if (btn) { const old = btn.textContent; btn.textContent = "✓"; setTimeout(() => btn.textContent = old, 1200); }
+  if (btn) { const old = btn.textContent; btn.textContent = "✓ Скопировано"; setTimeout(() => btn.textContent = old, 1200); }
 }
 function showRejoin() {
   let last = null;
