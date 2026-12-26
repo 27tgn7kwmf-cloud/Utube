@@ -130,8 +130,8 @@ button.hostremove:active{color:var(--red);border-color:var(--red)}
 
 
 /* minimal density + player recovery (2026-12-24) */
-main{max-width:780px;padding:6px 10px 22px}
-header{max-width:780px;padding:6px 10px 2px}
+main{max-width:640px;padding:6px 10px 22px}
+header{max-width:640px;padding:6px 10px 2px}
 .logo{font-size:22px}
 #clockFace{width:24px;height:24px}
 #clockText{font-size:12px}
@@ -174,7 +174,7 @@ h2{margin:14px 0 5px}
 .libitem button{min-height:38px;padding:0 10px}
 .tests{gap:6px;margin-top:2px}
 .tests button{flex:1 1 20%}
-footer{max-width:780px;padding:10px}
+footer{max-width:640px;padding:10px}
 @media(max-width:480px){
   .controls>button{padding:0 8px;font-size:14px}
   .result{align-items:flex-start}
