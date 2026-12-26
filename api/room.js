@@ -146,7 +146,7 @@ module.exports = async (req, res) => {
     if (!CODE_RE.test(code)) return res.status(400).json({ok:false, error:"bad code"});
     const r = getRoom(code, false);
     if (!r) return res.status(200).json({ok:true, stateMsg:null, people:0,
-      actions:[], actionSeq:0, epoch:0, session:"", hostAlive:false});
+      actions:[], actionSeq:0, epoch:0, session:"", hostAlive:false, serverTs:Date.now()});
     const sinceSeq = Number(q.sinceSeq) || 0;
     const sinceAction = Number(q.sinceAction) || 0;
     const guestId = String(q.guestId || "").slice(0, 80);
