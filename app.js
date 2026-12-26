@@ -772,9 +772,6 @@ function setNetStatus(kind, text) { // kind: connecting | ready | error | "" (hi
 }
 function clearJoinTimers() { joinTimers.forEach(clearTimeout); joinTimers = []; }
 function joinTimer(fn, ms) { const t = setTimeout(fn, ms); joinTimers.push(t); return t; }
-const SRI = {
-  "peerjs@1.5.4": "sha384-HUHkbZQ5CVCJ0P8rRj+2j8C7Jb3xQ0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0"
-};
 function loadScriptFallback(srcs, ready, cb) {
   if (ready()) return cb(true);
   const next = i => {
@@ -1145,7 +1142,7 @@ function joinRoom(code, opts) {
       if (msg.kind !== "state" || !msg.state || msg.state.code !== code) return;
       if (msg.hostId === me.id) return;
       if (!joined) {
-        if (Date.now() - (msg.ts || 0) >= 120000 && !sawStaleNtfy) {
+        if (Date.now() - (msg.ts || 0) >= 120000 && !sawStaleNtfy && !(msg.state && msg.state.video)) {
           sawStaleNtfy = true; hello(); // confirm host is live, not a cached state
           status("Входим в комнату " + code + "… комната найдена через ntfy, проверяем, что хост на месте…");
           return;
@@ -1198,7 +1195,7 @@ function joinRoom(code, opts) {
           // Accept cached state up to 2min old: roomPos extrapolates from
           // the anchor, so position is still right; host-gone logic covers
           // a truly dead host.
-          if (latest && Date.now() - (latest.ts || 0) < 120000) succeed(latest, "ntfy");
+          if (latest && (Date.now() - (latest.ts || 0) < 120000 || (latest.state && latest.state.video))) succeed(latest, "ntfy");
         });
       setTimeout(pollJoin, joined ? 30000 : Math.min(15000, 4000 + pollCycles * 2000));
     };
@@ -2317,7 +2314,8 @@ function renderSources() {
   S.sources.forEach((s, i) => {
     const b = document.createElement("button");
     b.className = "chip" + (sameVideo(s, S.video) ? " active" : "");
-    b.textContent = videoSourceName(s) || s.hosting;
+    const dup = S.sources.filter(x => x.hosting === s.hosting).length > 1;
+    b.textContent = (videoSourceName(s) || s.hosting) + (dup ? " " + (i+1) : "");
     b.setAttribute("aria-pressed", sameVideo(s, S.video));
     b.onclick = () => sendAction({type:"switchSource", video:s});
     row.appendChild(b);
@@ -2568,6 +2566,7 @@ async function resolveArchiveVideo(v) {
   return out;
 }
 function stageWithSources(v, autoplay, sources) {
+  if (S && S.hostOnly && !me.host) { note("Режим только хоста — видео выбирает только хост."); return; }
   stageSeq++; // any new staging invalidates older async work
   sources = sources || [v, ...(v.alsoOn || [])];
   const playable = v.hosting !== "dailymotion" &&
@@ -3382,7 +3381,7 @@ function init() {
   sel.disabled = true;
 
   const startWith = text => {
-    if (!S) createRoom(null); // S exists synchronously; stage now, PeerJS catches up
+    if (!S || !$("lobby").classList.contains("hidden")) createRoom(null);
     handleInput(text);
   };
   $("mainGo").onclick = () => startWith($("mainInput").value);
