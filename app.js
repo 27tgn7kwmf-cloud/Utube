@@ -216,6 +216,8 @@ function hostingNote(v, playing) {
   if ((v.hosting === "twitch" || v.hosting === "kick") && v.kind === "live")
     return "Прямой эфир: часы комнаты считают от старта; все смотрят живой край эфира.";
   const warn = fileWarning(v);
+  if (playing && (v.hosting === "rutube" || v.hosting === "vimeo"))
+    return "Если виден постер — нажми play внутри плеера, затем +10 выровняет с комнатой.";
   if (playing && EMBED_HOSTINGS.has(v.hosting))
     return (warn ? warn + " " : "") + "Embed может стартовать без звука — нажми на плеер для звука.";
   return warn;
@@ -690,7 +692,8 @@ function broadcast() {
 }
 function recountPeople() { // backend count wins while fresh; else transports
   if (backendPeople && Date.now() - backendPeopleAt < 30000)
-    peopleCount = Math.max(1, backendPeople);
+    peopleCount = Math.max(1, backendPeople,
+      1 + Math.max(ntfyGuests.size, conns.filter(c => c && c.open).length));
   else {
     const peerGuests = conns.filter(c => c && c.open).length;
     peopleCount = 1 + Math.max(ntfyGuests.size, peerGuests);
@@ -963,6 +966,13 @@ function createRoom(code, then) {
   me.host = true; transport = null; ntfyGuests.clear();
   lastSeq = -1; clockOffset = 0; pendingAcks.forEach(e => clearTimeout(e.timer)); pendingAcks.clear();
   S = freshState(code); conns = []; hostConn = null; peopleCount = 1;
+  if (explicit) try { const snap = JSON.parse(localStorage.getItem("utube-host-snap") || "null");
+    if (snap && snap.code === code && snap.state) {
+      const st = sanitizeState(snap.state, code);
+      if (st) { st.session = S.session; st.seq = 0;
+        st.anchorPos = st.playing ? st.anchorPos + (Date.now() - st.anchorAt) / 1000 : st.anchorPos;
+        st.playing = false; st.anchorAt = Date.now(); S = st; lastPauseAt = Date.now(); }
+    } } catch {}
   hostNet = {peer:"connecting", ntfy:"connecting"};
   enterRoomUI();
   renderHostNet();
@@ -1297,6 +1307,8 @@ function leaveRoom() {
   try { peer && peer.destroy(); } catch {}
   peer = null; conns = []; hostConn = null;
   stopAllPlayers();
+  if (S && me.host) try { localStorage.setItem("utube-host-snap",
+    JSON.stringify({code:S.code, state:S})); } catch {}
   if (S) { localStorage.setItem("utube-last-room", S.code);
            localStorage.setItem("utube-last-host", me.host ? "1" : ""); }
   S = null; appliedKey = ""; pendingStart = null; ytPrimed = false;
@@ -1686,7 +1698,8 @@ function enforcePlayState() {
   if (v.hosting === "youtube" && !ytUsesMirror(v)) {
     if (!(ytPlayer && ytReady) || ytLoadedId !== v.id) return;
     try {
-      if (!S.playing) { if (ytPlayer.getPlayerState() === 1) ytPlayer.pauseVideo(); }
+      if (!S.playing) { if (ytPlayer.getPlayerState() === 1) ytPlayer.pauseVideo();
+        if (Math.abs(ytPlayer.getCurrentTime() - pos) > 2.5) ytPlayer.seekTo(pos, true); }
       else {
         // NEVER seek on every state render: guests get heartbeats often and
         // a seek each time = constant buffering/freezing. Drift only.
@@ -2278,6 +2291,7 @@ function renderPlayButtons() {
   $("startBtn").classList.toggle("hidden", !showStart);
   $("pauseBtn").classList.toggle("hidden", showStart);
   const label = localPaused ? "▶ Играть" : S.anchorPos > 1 ? "▶ Продолжить" : "▶ Старт";
+  if (localPaused) note("Браузер заблокировал автозапуск — нажми «▶ Играть», видео пойдёт с места комнаты.");
   if ($("startBtn").textContent !== label) $("startBtn").textContent = label;
   // Local resume is always allowed, even for a locked guest: it changes
   // only this device, not the room.
@@ -2414,18 +2428,20 @@ function renderSearchResults(results, metaText) {
     const d = document.createElement("div"); d.className = "result";
     d.innerHTML = `${r.thumb ? `<img loading="lazy" referrerpolicy="no-referrer" src="${esc(r.thumb)}" alt="" onerror="this.remove()">` : ""}
       <div class="rt"><b>${esc(r.title)}</b><span>${esc(r.meta)}${r.alsoOn ? " · также на " +
-        [...new Set(r.alsoOn.map(a => HOST_NAME[a.hosting]))].join(", ") : ""}</span></div>`;
+        [...new Set(r.alsoOn.filter(a => a.hosting !== r.hosting).map(a => HOST_NAME[a.hosting]))].join(", ") : ""}</span></div>`;
     const acts = document.createElement("div"); acts.className = "acts";
     const play = document.createElement("button"); play.textContent = "▶"; play.className = "primary";
     play.setAttribute("aria-label", "Играть: " + r.title);
-    play.onclick = () => stageWithSources(r, true);
+    play.onclick = () => { stageWithSources(r, true);
+      $("playerBox").scrollIntoView({behavior:"smooth", block:"start"}); };
     const src = document.createElement("button"); src.textContent = "+Источник";
     src.setAttribute("aria-label", "Добавить альтернативным источником: " + r.title);
     src.onclick = () => { sendAction({type:"addSource", video:r});
       (r.alsoOn || []).forEach(a => sendAction({type:"addSource", video:a})); };
     const que = document.createElement("button"); que.textContent = "+Очередь";
     que.setAttribute("aria-label", "Добавить в очередь: " + r.title);
-    que.onclick = () => sendAction({type:"queueAdd", video:r});
+    que.onclick = () => { sendAction({type:"queueAdd", video:r});
+      que.textContent = "✓ В очереди"; setTimeout(() => que.textContent = "+Очередь", 2000); };
     acts.append(play, src, que); d.appendChild(acts); box.appendChild(d);
   });
 }
