@@ -206,3 +206,5 @@ details.more[open]>summary{display:inline-flex}
 #progressTime{font-family:var(--mono);font-size:11px;color:var(--mut);white-space:nowrap;font-variant-numeric:tabular-nums}
 
 #joinPill{pointer-events:none}
+
+#tapLayer{position:absolute;inset:0;z-index:2;background:transparent;cursor:pointer}

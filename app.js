@@ -477,6 +477,7 @@ let lastJoinCode = "";     // for the Retry join button
 let ytPendingPrime = null; // {id,pos} prime queued until YT API/player ready
 let ytPrimed = false, ytForcePlayUntil = 0;
 let lastPauseAt = 0, prevPlaying = null; // manual-pause grace: host tick must not resurrect playback
+let lastStartAt = 0, hostPrevPlayerState = null; // start grace + real 1->2 transition detection
 let playerLoadKey = "", playerLoadLabel = "Player", playerLoaded = false, playerRetried = false;
 let playerCheckTimer = 0, playerStallTimer = 0, playerNonce = 0, frameLoadedSrc = "";
 let ytFallbackFor = "", ytMirrorOptOutFor = "", ytPlayedFor = "", nativeRecoveries = 0, stageSeq = 0, archiveUpgradingFor = "";
@@ -526,8 +527,8 @@ function acceptState(d) {
   if (seq && seq <= lastSeq) return false;
   if (seq) lastSeq = seq;
   if (d.ts) { const sample = d.ts - Date.now();
-    // transit delay only lowers the sample; keep the highest recent estimate
-    clockOffset = clockOffset === 0 ? sample : Math.max(sample, clockOffset - 100); }
+    if (Math.abs(sample) < 8000) // stale cache ts is not a clock sample
+      clockOffset = clockOffset === 0 ? sample : Math.max(sample, clockOffset - 100); }
   S = d.state; peopleCount = d.people || peopleCount || 1;
   if (S.lastActionId && pendingAcks.has(S.lastActionId)) {
     clearTimeout(pendingAcks.get(S.lastActionId).timer);
@@ -550,11 +551,64 @@ function makeCode() {
   return Array.from({length:6}, () => abc[Math.floor(Math.random()*abc.length)]).join("");
 }
 let broadcastRepeatTimer = null;
+/* Own backend pipe: POST state/action, long-poll GET. Primary transport;
+   PeerJS + ntfy stay as backup, seq/action-id dedupe absorbs duplicates. */
+function roomApiPost(obj) {
+  return fetch("https://utube-room.vercel.app/api/room", {method:"POST", keepalive:true,
+    headers:{"Content-Type":"application/json"}, body:JSON.stringify(obj)})
+    .then(r => r.ok ? r.json() : null).catch(() => null)
+    .then(r => { if (r) { roomApiAliveAt = Date.now(); roomApiSnapshot(r);
+      if (me.host) renderHostNet(); } return r; });
+}
+function roomApiSnapshot(r) {
+  if (me.host) {
+    if (r.people && r.people !== peopleCount) {
+      peopleCount = Math.max(peopleCount, r.people); renderPeople();
+    }
+    for (const a of r.actions || []) {
+      hostActionCursor = Math.max(hostActionCursor, a.n);
+      receiveGuestAction(a.action, a.from, a.id);
+    }
+    hostActionCursor = Math.max(hostActionCursor, r.actionSeq || 0);
+  } else if (r.stateMsg && r.stateMsg.state && S && r.stateMsg.state.code === S.code) {
+    acceptState({state:r.stateMsg.state, people:r.people, ts:r.stateMsg.ts});
+  }
+}
+let hostActionCursor = 0;
+function startHostRoomApi(code, gen) {
+  hostActionCursor = 0;
+  const beat = setInterval(() => {
+    if (gen !== netGen || !me.host || !S || S.code !== code) { clearInterval(beat); return; }
+    roomApiPost({code, kind:"state", hostId:me.id, state:S, sinceAction:hostActionCursor});
+  }, 8000);
+  const loop = async () => {
+    while (gen === netGen && me.host && S && S.code === code) {
+      try {
+        const r = await fetch("https://utube-room.vercel.app/api/room?code=" + code +
+          "&sinceAction=" + hostActionCursor + "&sinceSeq=999999999")
+          .then(x => x.ok ? x.json() : null);
+        if (gen !== netGen || !me.host) return;
+        if (!r) { await new Promise(d => setTimeout(d, 2000)); continue; }
+        if (r.people && r.people !== peopleCount) {
+          peopleCount = Math.max(peopleCount, r.people); renderPeople();
+        }
+        for (const a of r.actions || []) {
+          hostActionCursor = Math.max(hostActionCursor, a.n);
+          receiveGuestAction(a.action, a.from, a.id);
+        }
+        hostActionCursor = Math.max(hostActionCursor, r.actionSeq || 0);
+      } catch { await new Promise(d => setTimeout(d, 2000)); }
+    }
+  };
+  loop();
+}
 function broadcast() {
   if (!me.host || !S) return;
   S.seq = (S.seq || 0) + 1;
   const msg = {type:"state", state:S, people:peopleCount, ts:Date.now()};
   conns.forEach(c => { try { c.send(msg); } catch {} });
+  roomApiPost({code:S.code, kind:"state", hostId:me.id, state:S,
+               sinceAction:hostActionCursor});
   const pub = ntfyPublishState(); // via /api/publish relay, throttled
   // Repeat only when the relay publish FAILED: unconditional repeats got
   // the shared relay IP rate-limited by ntfy (429) and guests could not join.
@@ -566,8 +620,9 @@ function broadcast() {
     }, 2500);
   });
 }
-function recountPeople() { // host: self + ntfy guests; Peer-only guests hello via ntfy too
-  peopleCount = 1 + ntfyGuests.size;
+function recountPeople() { // host: self + guests seen on either transport
+  const peerGuests = conns.filter(c => c && c.open).length;
+  peopleCount = 1 + Math.max(ntfyGuests.size, peerGuests);
   renderPeople();
 }
 function receiveGuestAction(action, from, id) { // host entry point, both transports
@@ -587,6 +642,8 @@ function sendActionRaw(id, action) { // both transports; host dedupes by id
   if (ntfyCtl && ntfyCtl.code) {
     ntfyPublish(ntfyTopics(ntfyCtl.code).action,
       {kind:"action", id, action, from:me.name, fromId:me.id}, 0);
+    roomApiPost({code:ntfyCtl.code, kind:"action", id, action,
+                 from:me.name, fromId:me.id});
     sent = true;
   }
   return sent;
@@ -642,9 +699,11 @@ function loadPeer(cb) {
                       "https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"],
                      () => typeof Peer !== "undefined", cb);
 }
-function renderHostNet() { // ready only when a guest can actually reach us:
-  if (!me.host) return;       // ntfy publish health is the honest signal, Peer is a bonus
-  if (hostNet.ntfy === "ready" || hostNet.peer === "ready")
+let roomApiAliveAt = 0;
+function renderHostNet() { // ready when any pipe a guest can reach us on is alive
+  if (!me.host) return;
+  if (hostNet.ntfy === "ready" || hostNet.peer === "ready" ||
+      Date.now() - roomApiAliveAt < 30000)
     setNetStatus("ready", "● онлайн — можно звать гостей");
   else if (hostNet.peer === "error" && hostNet.ntfy === "error")
     setNetStatus("error", "● офлайн · только локальное воспроизведение");
@@ -662,14 +721,22 @@ const NTFY_HOSTS = ["ntfy.adminforge.de", "ntfy.mzte.de"];
 let ntfyPubAt = 0, ntfyPubTimer = null, ntfyHostHeartbeat = null, ntfyGuestHeartbeat = null;
 function ntfyPublish(topic, obj, retries) { // -> Promise<boolean>
   const message = JSON.stringify(obj);
-  const direct = host => fetch("https://" + host + "/" + topic,
-    {method:"POST", keepalive:true, headers:{"Content-Type":"text/plain"}, body:message})
-    .then(r => r.ok).catch(() => false);
-  const relay = () => fetch("/api/publish", {method:"POST", keepalive:true,
+  const timed = (url, opts, ms) => {
+    const ctl = new AbortController();
+    const t = setTimeout(() => ctl.abort(), ms);
+    return fetch(url, {...opts, signal:ctl.signal})
+      .then(r => r.ok).catch(() => false).finally(() => clearTimeout(t));
+  };
+  const direct = host => timed("https://" + host + "/" + topic,
+    {method:"POST", keepalive:true, headers:{"Content-Type":"text/plain"}, body:message}, 6000);
+  const relay = () => timed("/api/publish", {method:"POST", keepalive:true,
     headers:{"Content-Type":"application/json"},
-    body:JSON.stringify({topic, message})}).then(r => r.ok).catch(() => false);
-  const once = () => Promise.all(NTFY_HOSTS.map(direct))
-    .then(rs => rs.some(Boolean) || relay());
+    body:JSON.stringify({topic, message})}, 8000);
+  const anyOk = ps => new Promise(res => {
+    let left = ps.length;
+    ps.forEach(pr => pr.then(ok => { if (ok) res(true); else if (--left === 0) res(false); }));
+  });
+  const once = () => anyOk(NTFY_HOSTS.map(direct)).then(ok => ok || relay());
   const attempt = left => once().then(ok => ok || left <= 0 ? ok :
     new Promise(done => setTimeout(() => attempt(left - 1).then(done),
       1500 + Math.random() * 1500)));
@@ -695,19 +762,26 @@ function ntfySubscribe(topics, gen, onMsg, onOpen, onErr) {
 }
 /* Latest cached state across instances, by seq then ts. */
 function ntfyPollState(topic, code) {
-  const one = host => fetch("https://" + host + "/" + topic + "/json?poll=1&since=90s")
-    .then(r => r.ok ? r.text() : "").catch(() => "");
-  return Promise.all(NTFY_HOSTS.map(one)).then(texts => {
+  const one = host => {
+    const ctl = new AbortController();
+    const t = setTimeout(() => ctl.abort(), 5000);
+    return fetch("https://" + host + "/" + topic + "/json?poll=1&since=90s", {signal:ctl.signal})
+      .then(r => r.ok ? r.text() : "").catch(() => "").finally(() => clearTimeout(t));
+  };
+  const parse = text => {
     let latest = null;
-    texts.forEach(text => text.split("\n").forEach(line => {
+    text.split("\n").forEach(line => {
       const m = line.trim() && parseNtfyEnvelope(line);
       if (m && m.kind === "state" && m.state && m.state.code === code && m.hostId !== me.id &&
           (!latest || (m.state.seq || 0) > (latest.state.seq || 0) ||
            ((m.state.seq || 0) === (latest.state.seq || 0) && (m.ts || 0) > (latest.ts || 0))))
         latest = m;
-    }));
+    });
     return latest;
-  });
+  };
+  // Sequential: first instance with a state wins; halves request rate.
+  return NTFY_HOSTS.reduce((chain, host) => chain.then(found =>
+    found || one(host).then(parse)), Promise.resolve(null));
 }
 function stopNtfy() {
   clearInterval(ntfyHostHeartbeat); clearInterval(ntfyGuestHeartbeat);
@@ -722,7 +796,10 @@ function guestNtfyBye() {
 let ntfyPubInFlight = false, ntfyPubDirty = false;
 function ntfyPublishState(force) { // host state: single-flight, coalesced to latest
   if (!me.host || !S || !ntfyCtl || ntfyCtl.code !== S.code) return Promise.resolve(false);
-  if (ntfyPubInFlight) { ntfyPubDirty = true; return Promise.resolve(true); }
+  if (ntfyPubInFlight && Date.now() - ntfyPubAt < 10000) {
+    ntfyPubDirty = true; return Promise.resolve(true);
+  }
+  ntfyPubInFlight = false; // stale in-flight (hung fetch): do not wedge the room
   const now = Date.now();
   if (!force && now - ntfyPubAt < 700) {
     if (!ntfyPubTimer) ntfyPubTimer = setTimeout(() => {
@@ -776,7 +853,7 @@ function startHostNtfy(code, gen) {
   clearInterval(ntfyHostHeartbeat);
   ntfyHostHeartbeat = setInterval(() => { // fresh state ts + presence expiry
     if (gen !== netGen || !me.host) { clearInterval(ntfyHostHeartbeat); return; }
-    const cutoff = Date.now() - 75000;
+    const cutoff = Date.now() - 180000;
     let changed = false;
     ntfyGuests.forEach((g, id) => { if (g.at < cutoff) { ntfyGuests.delete(id); changed = true; } });
     if (changed) { recountPeople(); broadcast(); }
@@ -795,7 +872,9 @@ function createRoom(code, then) {
   hostNet = {peer:"connecting", ntfy:"connecting"};
   enterRoomUI();
   renderHostNet();
-  startHostNtfy(code, gen); // primary fallback alongside PeerJS
+  startHostNtfy(code, gen); // backup alongside PeerJS
+  startHostRoomApi(code, gen); // primary: own backend long-poll
+  broadcast(); // seed backend state so guests can join from it at once
   let thenDone = false;
   const finish = () => { if (!thenDone) { thenDone = true; then && then(); } };
   loadPeer(ok => {
@@ -912,7 +991,7 @@ function joinRoom(code, opts) {
   const succeed = (d, via) => {
     if (gen !== netGen || joined) return;
     joined = true; transport = via; lastStateAt = Date.now(); lastStateTs = d.ts || 0;
-    clearJoinTimers(); clearTimeout(brokerWaitTimer);
+    clearTimeout(brokerWaitTimer); // join timers guard on joined; Peer retries need them
     // Keep BOTH transports alive: seq gating makes duplicate delivery harmless,
     // and killing the loser is what made actions vanish when the winner died.
     lobbyMsg(""); $("joinRetry").classList.add("hidden");
@@ -983,16 +1062,17 @@ function joinRoom(code, opts) {
           note("Хост отключился. Твой плеер сохраняет позицию; возвращаемся в комнату " + code + "…");
           joinRoom(code, {rejoin:true});
         }
-      }, 15000);
+      }, 25000);
       if (joined) setNetStatus("ready", "● подключено");
     }, () => { ctl.open = false; });
     if (!ctl.es) { ntfyExhausted = true; maybeGiveUp("ntfy unavailable"); return; }
     // While joining, poll ntfy's cache every 4s and re-hello: EventSource
     // alone missed host state when relay publishes were rate-limited, and
     // the 15s presence hello was too slow to trigger a fresh host answer.
+    let pollCycles = 0;
     const pollJoin = () => {
       if (gen !== netGen) return;
-      if (!joined) hello();
+      if (!joined || ++pollCycles % 3 === 0) hello(); // presence, rate-limit friendly
       ntfyPollState(topics.state, code).then(latest => {
           if (gen !== netGen) return;
           if (joined && latest && acceptState(latest)) {
@@ -1005,7 +1085,7 @@ function joinRoom(code, opts) {
           // a truly dead host.
           if (latest && Date.now() - (latest.ts || 0) < 120000) succeed(latest, "ntfy");
         });
-      setTimeout(pollJoin, joined ? 8000 : 4000);
+      setTimeout(pollJoin, joined ? 20000 : 4000);
     };
     setTimeout(pollJoin, 2000);
     joinTimer(() => { // no host state via ntfy in 40s: this path is exhausted
@@ -1013,26 +1093,48 @@ function joinRoom(code, opts) {
     }, 40000);
   };
   startGuestNtfy();
+  (async () => { // own backend: hello + long-poll state
+    roomApiPost({code, kind:"hello", fromId:me.id});
+    while (gen === netGen && !me.host) {
+      try {
+        const r = await fetch("https://utube-room.vercel.app/api/room?code=" + code + "&guestId=" +
+          encodeURIComponent(me.id) + "&sinceSeq=" + Math.max(0, lastSeq))
+          .then(x => x.ok ? x.json() : null);
+        if (gen !== netGen || me.host) return;
+        if (!r) { await new Promise(d => setTimeout(d, 2000)); continue; }
+        if (r.stateMsg && r.stateMsg.state && r.stateMsg.state.code === code) {
+          const d = {state:r.stateMsg.state, people:r.people, ts:r.stateMsg.ts};
+          if (!joined) succeed(d, "room-api");
+          else if (acceptState(d)) lastStateAt = Date.now();
+          else if (r.people && r.people !== peopleCount) {
+            peopleCount = r.people; renderPeople();
+          }
+        } else if (!joined) {
+          await new Promise(d => setTimeout(d, 1000));
+        }
+      } catch { await new Promise(d => setTimeout(d, 2000)); }
+    }
+  })();
   loadPeer(ok => {
-    if (gen !== netGen || joined) return;
+    if (gen !== netGen) return;
     if (!ok) { peerExhausted = true; maybeGiveUp("PeerJS failed to load"); return; }
     const attempt = n => {
-      if (gen !== netGen || joined) return;
-      status("Входим в комнату " + code + "…");
+      if (gen !== netGen || (hostConn && hostConn.open)) return;
+      if (!joined) status("Входим в комнату " + code + "…");
       let p = null, deadline = null, attemptDone = false;
       const fail = (attemptNo, why) => {
-        if (gen !== netGen || joined || attemptDone) return;
+        if (gen !== netGen || attemptDone || (hostConn && hostConn.open)) return;
         attemptDone = true; clearTimeout(deadline);
         try { p && p.destroy(); } catch {}
         if (peer === p) peer = null;
         if (hostConn && hostConn.peer === peerId(code)) hostConn = null;
         if (attemptNo >= JOIN_ATTEMPTS) {
           peerExhausted = true;
-          status("Входим в комнату " + code + "…");
-          maybeGiveUp(why); return;
+          if (!joined) { status("Входим в комнату " + code + "…"); maybeGiveUp(why); }
+          return;
         }
         const delay = joinNextDelay(attemptNo, Date.now() - startedAt);
-        status("Входим в комнату " + code + "…");
+        if (!joined) status("Входим в комнату " + code + "…");
         joinTimer(() => attempt(attemptNo + 1), delay);
       };
       try { p = new Peer(); } catch { fail(n, "create failed"); return; }
@@ -1041,20 +1143,22 @@ function joinRoom(code, opts) {
       deadline = joinTimer(() => fail(n, "timed out"),
         Math.max(1000, Math.min(JOIN_ATTEMPT_MS, remaining)));
       p.on("open", () => {
-        if (gen !== netGen || joined || attemptDone || peer !== p) return;
+        if (gen !== netGen || attemptDone || peer !== p) return;
         let conn;
         try { conn = p.connect(peerId(code), {reliable:true}); }
         catch { fail(n, "connect failed"); return; }
         hostConn = conn;
-        const hello = () => { if (!joined && conn.open) try { conn.send({type:"hello", from:me.name}); } catch {} };
-        conn.on("open", () => { hello();
+        let peerStateSeen = false;
+        const hello = () => { if (conn.open) try { conn.send({type:"hello", from:me.name}); } catch {} };
+        conn.on("open", () => { attemptDone = true; clearTimeout(deadline); hello();
           // hello can be lost on a half-open channel; repeat until state arrives
-          const again = () => { if (!joined && gen === netGen && !attemptDone) { hello(); joinTimer(again, 1500); } };
+          const again = () => { if (!peerStateSeen && gen === netGen && conn.open) { hello(); joinTimer(again, 1500); } };
           joinTimer(again, 1500);
         });
         conn.on("data", d => {
           if (gen !== netGen || !d || d.type !== "state" || !d.state) return;
-          if (!joined) { attemptDone = true; succeed(d, "peer"); }
+          peerStateSeen = true;
+          if (!joined) succeed(d, "peer");
           else if (acceptState(d)) lastStateAt = Date.now();
         });
         conn.on("close", () => {
@@ -1068,9 +1172,9 @@ function joinRoom(code, opts) {
         });
         conn.on("error", () => { if (!joined) fail(n, "connection error"); });
       });
-      p.on("disconnected", () => { if (!joined) fail(n, "network dropped"); });
+      p.on("disconnected", () => { if (!(hostConn && hostConn.open)) fail(n, "network dropped"); });
       p.on("error", e => {
-        if (gen !== netGen || joined) return;
+        if (gen !== netGen) return;
         const type = (e && e.type) || "error";
         // peer-unavailable = host id not visible on the broker (yet). Not final:
         // destroy this Peer and retry on the 6s grid with a fresh one.
@@ -1134,6 +1238,7 @@ function applyAction(a, fromHost, fromName) {
       break; }
     case "start":
       if (!S.video) break;
+      lastStartAt = Date.now();
       S.anchorPos = roomPos(now); S.anchorAt = now; S.playing = true;
       break;
     case "pause":
@@ -1333,6 +1438,7 @@ function showOnly(id) {
   stopAllPlayers(id); // hidden players must not keep playing audio
   ["ytBox","nativeVideo","frame","stageEmpty"].forEach(x =>
     $(x).classList.toggle("hidden", x !== id));
+  $("tapLayer").classList.toggle("hidden", id !== "ytBox" && id !== "frame");
 }
 function hidePlayerAlert() { const a = $("playerAlert"); if (a) a.classList.add("hidden"); }
 function showPlayerAlert(text, retry) {
@@ -1533,6 +1639,7 @@ function applyPlayer(force) {
         return;
       }
       if (!ytPlayer) {
+        ytLoadedId = v.id;
         ytPlayer = new YT.Player("ytInner", {
           videoId: v.id,
           playerVars: {playsinline:1, rel:0, controls:0, disablekb:1, fs:0, hl:"ru", cc_lang_pref:"ru", origin:location.origin, start:Math.floor(pos)},
@@ -1581,11 +1688,13 @@ function applyPlayer(force) {
               if (e.data === 0 && me.host && S && S.queue.length) applyAction({type:"queueNext"}, true);
             },
             onError: e => {
-              if (!S || !S.video || S.video.hosting !== "youtube" ||
-                  ytUsesMirror(S.video) || ytLoadedId !== S.video.id) return;
+              if (!S || !S.video || S.video.hosting !== "youtube" || ytUsesMirror(S.video)) return;
               setDiag({error:"YouTube error " + e.data, player:"error"});
-              if (!switchYouTubeToMirror("YouTube refused this video here (error " + e.data + ")."))
-                showPlayerAlert("Ошибка YouTube " + e.data + ". Переключи источник или открой оригинал в «Ещё».");
+              const why = (e.data === 101 || e.data === 150)
+                ? "Владелец видео запретил встраивание."
+                : "YouTube отказал этому видео здесь (ошибка " + e.data + ").";
+              if (!switchYouTubeToMirror(why))
+                showPlayerAlert(why + " Включи «Adblock / mirror» в «Ещё» или открой оригинал.");
             }
           }
         });
@@ -1810,11 +1919,23 @@ function syncLocalPlayer() {
         if (el.readyState >= 1) { cur = el.currentTime; state = el.paused ? 2 : 1; } }
     } catch {}
     if (cur !== null && state !== null && state !== 3) {
+      const prevHostState = hostPrevPlayerState;
+      if (!(S.playing && state === 2)) hostPrevPlayerState = state;
+      else hostPrevPlayerState = prevHostState === 1 && now - lastStartAt >= 4000 ? state : prevHostState;
       if (S.playing && ytActive && now < ytForcePlayUntil && (state === 2 || state === -1 || state === 5)) {
         try { ytPlayer.unMute(); ytPlayer.playVideo(); } catch {} return;
       }
       if (S.playing && state === 2 && cur > 0) {
         if (nativeActive && playGestureNeeded) return; // autoplay was blocked, not a host pause
+        if (now - lastStartAt < 4000 || prevHostState !== 1) {
+          // just started (or never got going): push the local player, do not
+          // pause the whole room because this device could not autoplay
+          if (ytActive) { try { ytPlayer.playVideo(); } catch {} }
+          else if (nativeActive) { const el = $("nativeVideo");
+            el.play().catch(() => { el.muted = true; playGestureNeeded = true;
+              el.play().catch(()=>{}); }); }
+          return;
+        }
         applyAction({type:"pause"}, true); return;
       }
       if (!S.playing && state === 1 && now - lastPauseAt < 3000) {
@@ -1870,7 +1991,10 @@ function syncLocalPlayer() {
           try { ytPlayer.setPlaybackRate(drift > 0 ? 1.25 : 0.75); } catch {}
         } else { try { if (ytPlayer.getPlaybackRate() !== 1) ytPlayer.setPlaybackRate(1); } catch {} }
         if (ytPrimed) { try { ytPlayer.seekTo(pos, true); ytPlayer.unMute(); } catch {} ytPrimed = false; }
-        if (ytPlayer.getPlayerState() !== 1 && ytPlayer.getPlayerState() !== 3 && now - lastGuestPlayAt > 1000) { lastGuestPlayAt = now; ytPlayer.playVideo(); }
+        if (ytPlayer.getPlayerState() !== 1 && ytPlayer.getPlayerState() !== 3 && now - lastGuestPlayAt > 1000) {
+          lastGuestPlayAt = now;
+          try { if (Math.abs(drift) > 1.5) ytPlayer.seekTo(pos, true); ytPlayer.playVideo(); } catch {}
+        }
       } else if (!ytPrimed && ytPlayer.getPlayerState() === 1) ytPlayer.pauseVideo();
     } catch {}
   }
@@ -1886,6 +2010,7 @@ function syncLocalPlayer() {
           // hard seek only with buffer in hand: seeking a buffering DASH
           // guest every few seconds discards its buffer and it never catches up
           lastSeekAt = now; el.currentTime = pos; el.playbackRate = 1;
+          if (el.paused) el.play().catch(()=>{});
         } else if (isFinite(el.duration) && Math.abs(drift) > 0.35) {
           el.playbackRate = Math.min(1.12, Math.max(0.9, 1 + drift * 0.04)); // soft catch-up, no rebuffer
         } else if (el.playbackRate !== 1) el.playbackRate = 1;
@@ -1903,6 +2028,55 @@ function fmtTime(s) {
 /* ---------- render ---------- */
 function note(t) { $("frameNote").textContent = t || (S && S.video ? hostingNote(S.video, S.playing) : ""); }
 function lobbyMsg(t) { $("lobbyMsg").textContent = t; }
+function localPlayerPaused() {
+  if (!S || !S.video) return false;
+  const v = S.video;
+  if (v.hosting === "youtube" && !ytUsesMirror(v)) {
+    if (!(ytPlayer && ytReady) || ytLoadedId !== v.id) return false;
+    try { return [2,-1,5].includes(ytPlayer.getPlayerState()); } catch { return false; }
+  }
+  if (v.hosting === "file" || v.hosting === "wikimedia" ||
+      (v.hosting === "youtube" && ytUsesMirror(v) && ytStreamCache[v.id])) {
+    const el = $("nativeVideo");
+    return !el.classList.contains("hidden") && el.paused && el.readyState >= 1;
+  }
+  return false;
+}
+function resumeLocalPlayer() { syncLocalToRoom(); }
+function syncLocalToRoom() { // this device -> room anchor + room play state, now
+  if (!S || !S.video) return;
+  const v = S.video, pos = roomPos(Date.now());
+  playGestureNeeded = false;
+  if (v.hosting === "youtube" && !ytUsesMirror(v) && ytPlayer && ytReady) {
+    try { ytPlayer.seekTo(pos, true);
+      if (S.playing) { ytPlayer.unMute(); ytPlayer.playVideo(); }
+      else ytPlayer.pauseVideo();
+    } catch {}
+    return;
+  }
+  const el = $("nativeVideo");
+  if (!el.classList.contains("hidden")) {
+    if (isFinite(el.duration)) el.currentTime = pos;
+    if (S.playing) { el.muted = false; el.play().catch(()=>{}); }
+    else el.pause();
+    return;
+  }
+  appliedKey = ""; applyPlayer(true); // embed: reload at room position
+}
+function renderPlayButtons() {
+  if (!S) return;
+  const locked = S.hostOnly && !me.host;
+  const localPaused = S.playing && localPlayerPaused();
+  const showStart = !S.playing || localPaused;
+  $("startBtn").classList.toggle("hidden", !showStart);
+  $("pauseBtn").classList.toggle("hidden", showStart);
+  const label = localPaused ? "▶ Играть" : S.anchorPos > 1 ? "▶ Продолжить" : "▶ Старт";
+  if ($("startBtn").textContent !== label) $("startBtn").textContent = label;
+  // Local resume is always allowed, even for a locked guest: it changes
+  // only this device, not the room.
+  $("startBtn").disabled = !S.video || (!S.playing && locked);
+  $("pauseBtn").disabled = !S.video || locked;
+}
 function renderPeople() { const t = peopleCount + (peopleCount === 1 ? " человек" : " чел.");
   if ($("people").textContent !== t) $("people").textContent = t; }
 function renderSources() {
@@ -1957,14 +2131,11 @@ function renderAll() {
   if (document.activeElement !== $("hostOnly")) $("hostOnly").checked = !!S.hostOnly;
   $("hostOnly").disabled = !me.host;
   const locked = S.hostOnly && !me.host;
-  ["startBtn","pauseBtn","seekBackBtn","seekFwdBtn","nextSourceBtn"].forEach(id =>
+  ["seekBackBtn","seekFwdBtn","nextSourceBtn"].forEach(id =>
     $(id).disabled = !S.video || locked);
   $("syncBtn").disabled = !S.video; // Sync only fixes your own player: always allowed
   $("mirrorNextBtn").classList.toggle("hidden", !(S.video && ytUsesMirror(S.video)));
-  $("startBtn").classList.toggle("hidden", !!S.playing);
-  $("pauseBtn").classList.toggle("hidden", !S.playing);
-  const startLabel = S.anchorPos > 1 ? "▶ Продолжить" : "▶ Старт";
-  if ($("startBtn").textContent !== startLabel) $("startBtn").textContent = startLabel;
+  renderPlayButtons();
   renderPeople(); renderQueue(); renderChat(); applyPlayer(false); updateHostChips();
 }
 
@@ -2900,7 +3071,12 @@ function init() {
   $("mainInput").onkeydown = e => { if (e.key === "Enter") startWith(e.target.value); };
   $("roomGo").onclick = () => handleInput($("roomInput").value);
   $("roomInput").onkeydown = e => { if (e.key === "Enter") handleInput(e.target.value); };
-  $("joinBtn").onclick = () => joinRoom($("joinCode").value);
+  $("joinBtn").onclick = () => {
+    const code = $("joinCode").value.trim().toUpperCase() || hashCode();
+    if (!code) { lobbyMsg("Введи код комнаты."); return; }
+    lobbyMsg("Входим в комнату " + code + "…");
+    joinRoom(code);
+  };
   $("joinCode").onkeydown = e => { if (e.key === "Enter") joinRoom(e.target.value); };
   $("joinRetry").onclick = () => joinRoom(lastJoinCode || $("joinCode").value);
   $("rejoinBtn").onclick = () => {
@@ -2938,14 +3114,14 @@ function init() {
     const t = e.target.closest && e.target.closest("button,input,select,a,label");
     if (t) setDiag({tap: t.id || t.tagName.toLowerCase()});
   }, {capture:true, passive:true});
-  $("startBtn").onclick = () => { if (!S || !S.video || S.playing) return;
+  $("startBtn").onclick = () => { if (!S || !S.video) return;
+    if (S.playing) { resumeLocalPlayer(); return; } // local player was paused, room was not
     primeYouTube(S.video); sendAction({type:"start"}); };
   $("playerBox").addEventListener("click", e => {
     if (e.target.closest && e.target.closest("button,a,input,select,label")) return;
-    if (S && S.video && S.video.hosting === "youtube" && !ytUsesMirror(S.video)) return; // YT iframe owns its clicks
     if (!S || !S.video) return;
     const el = $("nativeVideo");
-    if (playGestureNeeded || (S.playing && el.paused)) { // unlock local autoplay, room unchanged
+    if (playGestureNeeded && S.playing) { // unlock local autoplay, room unchanged
       playGestureNeeded = false;
       if (isFinite(el.duration)) el.currentTime = roomPos(Date.now());
       el.muted = false; el.play().catch(()=>{}); return;
@@ -2968,7 +3144,7 @@ function init() {
   // unmutes/plays the local player; room state is untouched.
   document.addEventListener("pointerdown", e => {
     if (!S || !S.playing || !S.video) return;
-    if (e.target.closest && e.target.closest("button,input,select,a,summary,label,#progressBar")) return;
+    if (e.target.closest && e.target.closest("button,input,select,a,summary,label,#progressBar,#playerBox")) return;
     try {
       if (S.video.hosting === "youtube" && !ytUsesMirror(S.video) && ytPlayer && ytReady &&
           ytPlayer.getPlayerState() !== 1) {
@@ -2986,7 +3162,7 @@ function init() {
     const el = $("nativeVideo"); if (!el.paused) el.pause();
     sendAction({type:"pause"});
   };
-  $("syncBtn").onclick = () => { appliedKey = ""; applyPlayer(true); syncLocalPlayer(); };
+  $("syncBtn").onclick = () => syncLocalToRoom();
   $("retryBtn").onclick = () => retryPlayer(false);
   $("alertNextBtn").onclick = () => $("nextSourceBtn").click();
   $("fullscreenBtn").onclick = () => {
@@ -3059,8 +3235,14 @@ function init() {
   $("chatInput").onkeydown = e => { if (e.key === "Enter") sendChat(); };
 
   showRejoin();
-  const hash = location.hash.replace("#", "").trim().toUpperCase();
-  if (/^[A-Z0-9]{4,8}$/.test(hash)) joinRoom(hash);
+  const hashCode = () => location.hash.replace("#", "").trim().toUpperCase();
+  const joinFromHash = () => {
+    const hash = hashCode();
+    if (/^[A-Z0-9]{4,8}$/.test(hash) && (!S || S.code !== hash)) joinRoom(hash);
+  };
+  joinFromHash();
+  setTimeout(joinFromHash, 600); // fresh-tab invite link raced init once: retry visibly
+  window.addEventListener("hashchange", joinFromHash);
 
   document.addEventListener("visibilitychange", () => {
     if (document.hidden || !S) return;
@@ -3079,7 +3261,7 @@ function init() {
       ? fmtTime(roomPos(Date.now())) + (S.playing ? " ▶" : " ❚❚")
       : now.toTimeString().slice(0,5);
     if ($("clockText").textContent !== ct) $("clockText").textContent = ct;
-    try { syncLocalPlayer(); updateProgress(); } catch {}
+    try { syncLocalPlayer(); updateProgress(); renderPlayButtons(); } catch {}
   }, 250);
 }
 document.addEventListener("DOMContentLoaded", init);
