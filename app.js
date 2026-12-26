@@ -2780,13 +2780,28 @@ function updateHostChips() {
       ". Нажми, чтобы проверить" + (S && S.video ? " и переключить источник на него" : ""));
   });
 }
+const GEO = {youtube:"global",vimeo:"global",dailymotion:"global",twitch:"global",
+  tiktok:"global",rutube:"RU",vk:"RU",ok:"RU",peertube:"global",odysee:"global",
+  rumble:"global",bitchute:"global",streamable:"global",archive:"global",ted:"global",
+  niconico:"JP",bilibili:"CN",youku:"CN",facebook:"global",instagram:"global",x:"global",
+  kick:"global",wikimedia:"global",file:"global"};
+const visitorGeo = () => {
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+  if (/Moscow|Kaliningrad|Samara|Yekaterinburg|Novosibirsk|Vladivostok/.test(tz)) return "RU";
+  if (/Helsinki/.test(tz)) return "FI";
+  if (/Tokyo/.test(tz)) return "JP";
+  if (/Shanghai|Hong_Kong/.test(tz)) return "CN";
+  return "EU/global";
+};
 function renderHostChips() {
   const box = $("hostings"); box.innerHTML = "";
   const chip = (id, name, custom) => {
     const b = document.createElement("button");
     b.type = "button"; b.className = "host" + (custom ? " custom" : "");
     b.dataset.hosting = id; b.setAttribute("role", "listitem");
-    b.innerHTML = `<i class="dot"></i>${esc(name)} <span class="hstat"></span>`;
+    b.innerHTML = `<i class="dot"></i>${esc(name)} <span class="geo">${esc(GEO[id] || "global")}</span> <span class="hstat"></span>`;
+    if (GEO[id] && GEO[id] !== "global" && GEO[id] !== visitorGeo())
+      b.title = "Источник " + GEO[id] + "; у тебя " + visitorGeo() + " — может не открыться из-за гео, это не поломка.";
     b.onclick = () => custom ? pressCustomSource(custom) : pressHosting(id);
     return b;
   };
