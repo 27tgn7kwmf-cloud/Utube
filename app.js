@@ -1394,7 +1394,7 @@ function applyAction(a, fromHost, fromName) {
       S.anchorPos = roomPos(now); S.anchorAt = now; S.playing = false;
       if (S.video && S.video.hosting === "vk" && vkPlayer && vkReady)
         try { vkPlayer.seek(S.anchorPos); } catch {}
-      if (S.video && ["rutube","vimeo"].includes(S.video.hosting))
+      if (S.video && ["rutube","vimeo","tiktok"].includes(S.video.hosting))
         embedApi(S.video.hosting, "seek", S.anchorPos);
       lastPauseAt = Date.now(); ytForcePlayUntil = 0; ytPrimed = false; ytPendingPrime = null;
       break;
@@ -1407,7 +1407,7 @@ function applyAction(a, fromHost, fromName) {
       S.anchorAt = now; S.ended = false;
       if (S.video && S.video.hosting === "vk" && vkPlayer && vkReady)
         try { vkPlayer.seek(S.anchorPos); } catch {}
-      if (S.video && ["rutube","vimeo"].includes(S.video.hosting))
+      if (S.video && ["rutube","vimeo","tiktok"].includes(S.video.hosting))
         embedApi(S.video.hosting, "seek", S.anchorPos);
       break;
     case "queueAdd": { const v = sanitizeVideo(a.video);
@@ -1786,6 +1786,11 @@ function embedApi(hosting, action, pos) {
         : action === "play" ? "player:play" : "player:pause";
       fr.contentWindow.postMessage(JSON.stringify(
         action === "seek" ? {type, data:{time:pos}} : {type, data:{}}), "*");
+    } else if (hosting === "tiktok") {
+      const type = action === "seek" ? "seekTo" : action;
+      fr.contentWindow.postMessage(
+        {"x-tiktok-player":true, type, value: action === "seek" ? pos : undefined},
+        "https://www.tiktok.com");
     } else if (hosting === "vimeo") {
       const method = action === "seek" ? "setCurrentTime" : action;
       fr.contentWindow.postMessage(JSON.stringify(
@@ -2312,7 +2317,7 @@ function syncLocalToRoom() { // this device -> room anchor + room play state, no
     try { vkPlayer.seek(pos); if (S.playing) vkPlayer.play(); else vkPlayer.pause(); } catch {}
     return;
   }
-  if (["rutube","vimeo"].includes(v.hosting)) {
+  if (["rutube","vimeo","tiktok"].includes(v.hosting)) {
     embedApi(v.hosting, "seek", pos);
     embedApi(v.hosting, S.playing ? "play" : "pause");
     return;
