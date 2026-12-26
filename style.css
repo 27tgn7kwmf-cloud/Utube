@@ -257,3 +257,5 @@ input,select,textarea{border-radius:12px!important;padding:10px 14px!important}
 main{max-width:640px}
 h2{margin:1.2rem 0 .5rem}
 .row{gap:8px}
+
+summary{border-radius:999px}

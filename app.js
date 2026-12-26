@@ -1821,7 +1821,7 @@ function applyPlayer(force) {
   if (ytUsesMirror(v)) resolveYtStream(v.id);
   const identity = v.hosting + ":" + v.id;
   if (identity !== lastPlayerIdentity) { lastPlayerIdentity = identity; playerNonce = 0; }
-  const apiEmbed = ["vk","rutube","vimeo"].includes(v.hosting); // API drives transport in place
+  const apiEmbed = ["vk","rutube","vimeo","tiktok","twitch","kick"].includes(v.hosting); // API drives transport in place
   const key = [v.hosting, v.id, route.adblock, ytFallbackFor === v.id,
                ytUsesMirror(v) && ytStreamFresh(v.id) ? "stream" : "embed", mirrorIdx,
                apiEmbed ? "" : S.playing, apiEmbed ? "" : Math.floor(S.anchorPos),
