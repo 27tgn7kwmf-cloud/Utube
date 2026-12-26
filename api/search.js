@@ -80,7 +80,7 @@ async function okSearch(q) {
   const html = (await r.text()).slice(0, 2000000);
   const decode = t => t.replace(/&amp;/g, "&").replace(/&quot;/g, '"')
     .replace(/&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">");
-  const re = /href="\/video\/(\d+)[^"]*" class="video-card_lk"[^<]{0,2000}<img[^>]+src="([^"]+)" alt="([^"]*)"[^<]{0,2000}video-card_duration">([^<]+)</g;
+  const re = /href="\/video\/(\d+)[^"]*" class="video-card_lk"[\s\S]{0,4000}?<img[^>]+src="([^"]+)" alt="([^"]*)"[\s\S]{0,4000}?video-card_duration">([^<]+)</g;
   const out = [], seen = new Set();
   let m;
   while ((m = re.exec(html)) && out.length < 10) {
