@@ -773,6 +773,11 @@ function setNetStatus(kind, text) { // kind: connecting | ready | error | "" (hi
 }
 function clearJoinTimers() { joinTimers.forEach(clearTimeout); joinTimers = []; }
 function joinTimer(fn, ms) { const t = setTimeout(fn, ms); joinTimers.push(t); return t; }
+const SRI = {
+  "dash.all.min.js":"sha384-fl7i8WZxcPlF9b1503+Gm+izr/2hpilydj0i/DlQTIafROZ1NP4rAWjyl6p3s1ev",
+  "hls.min.js":"sha384-OYXwUsBNRex9vwWB4Qxhv5BJQXmysScivKT6Q/AC3xiCOcczxtUcVMrTZ4DbM7M2",
+  "peerjs.min.js":"sha384-nlUQ8ZqCbvStErob+biJNzSgltf6urV3VGqhfIfzhmg9RXmpeRm76ELw0pYnKlTR"
+};
 function loadScriptFallback(srcs, ready, cb) {
   if (ready()) return cb(true);
   const next = i => {
@@ -783,6 +788,8 @@ function loadScriptFallback(srcs, ready, cb) {
     const finish = () => { if (!done) { done = true; clearTimeout(timer); next(i + 1); } };
     const timer = setTimeout(finish, 6000); // hanging CDN: move on to the fallback
     el.async = true; el.src = srcs[i]; el.referrerPolicy = "no-referrer";
+    const sri = SRI[srcs[i].split("/").pop()];
+    if (sri) { el.integrity = sri; el.crossOrigin = "anonymous"; }
     el.onload = finish; el.onerror = finish;
     document.head.appendChild(el);
   };
@@ -813,7 +820,7 @@ function renderHostNet() { // ready when any pipe a guest can reach us on is ali
    The relay remains a last fallback if both instances are unreachable. */
 const NTFY_HOSTS = ["ntfy.adminforge.de", "ntfy.mzte.de"];
 let ntfyPubAt = 0, ntfyPubTimer = null, ntfyHostHeartbeat = null, ntfyGuestHeartbeat = null;
-function ntfyPublish(topic, obj, retries) { // -> Promise<boolean>
+function ntfyPublish(topic, obj, retries, cache) { // -> Promise<boolean>
   const message = JSON.stringify(obj);
   const timed = (url, opts, ms) => {
     const ctl = new AbortController();
@@ -823,7 +830,7 @@ function ntfyPublish(topic, obj, retries) { // -> Promise<boolean>
   };
   const direct = host => timed("https://" + host + "/" + topic,
     {method:"POST", keepalive:true,
-     headers:{"Content-Type":"text/plain", "Cache":"no"}, body:message}, 6000);
+     headers:{"Content-Type":"text/plain", ...(cache ? {} : {"Cache":"no"})}, body:message}, 6000);
   const relay = () => timed("/api/publish", {method:"POST", keepalive:true,
     headers:{"Content-Type":"application/json"},
     body:JSON.stringify({topic, message})}, 8000);
@@ -906,7 +913,7 @@ function ntfyPublishState(force) { // single-flight, coalesced, honest promise
   if (JSON.stringify(S).length > 18000)
     state = {...S, chat:(S.chat || []).slice(-20), queue:(S.queue || []).slice(0, 20)};
   ntfyPubPromise = ntfyPublish(ntfyTopics(S.code).state,
-    {kind:"state", state, people:peopleCount, hostId:me.id, ts:now})
+    {kind:"state", state, people:peopleCount, hostId:me.id, ts:now}, 1, true)
     .then(ok => {
       if (gen === ntfyPubGen) {
         ntfyPubPromise = null;
