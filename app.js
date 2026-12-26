@@ -3506,13 +3506,6 @@ function init() {
   $("syncBtn").onclick = () => syncLocalToRoom();
   $("retryBtn").onclick = () => retryPlayer(false);
   $("alertNextBtn").onclick = () => $("nextSourceBtn").click();
-  $("fullscreenBtn").onclick = () => {
-    const box = $("playerBox");
-    try { if (document.fullscreenElement) document.exitFullscreen();
-      else if (box.requestFullscreen) box.requestFullscreen();
-      else { const el = $("nativeVideo"); if (el.webkitEnterFullscreen) el.webkitEnterFullscreen(); }
-    } catch {}
-  };
   $("nextSourceBtn").onclick = () => {
     if (!S || S.sources.length < 2) return;
     const i = S.sources.findIndex(x => sameVideo(x, S.video));
@@ -3565,7 +3558,7 @@ function init() {
       if (S.playing) $("pauseBtn").click(); else $("startBtn").click();
     } else if (e.key === "ArrowLeft" && !locked) { e.preventDefault(); seekBy(-10); }
     else if (e.key === "ArrowRight" && !locked) { e.preventDefault(); seekBy(10); }
-    else if (e.key.toLowerCase() === "f") $("fullscreenBtn").click();
+    
     else if (e.key.toLowerCase() === "m") {
       const el = $("nativeVideo");
       if (!el.classList.contains("hidden")) el.muted = !el.muted;
