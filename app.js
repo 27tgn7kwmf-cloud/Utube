@@ -2425,7 +2425,7 @@ function renderAll() {
   ["seekBackBtn","seekFwdBtn"].forEach(id => { $(id).disabled = !!tiktokNoSeek;
     $(id).title = tiktokNoSeek ? "TikTok не даёт точной перемотки" : ""; });
   ["seekBackBtn","seekFwdBtn"].forEach(id =>
-    $(id).disabled = !S.video || locked || isLiveVideo(S.video));
+    $(id).disabled = !S.video || locked || isLiveVideo(S.video) || tiktokNoSeek);
   $("nextSourceBtn").disabled = !S.video || locked;
   $("volume").disabled = !S.video ||
     !["youtube","file","wikimedia"].includes(S.video.hosting);
