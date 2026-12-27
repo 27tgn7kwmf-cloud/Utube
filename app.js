@@ -2775,7 +2775,7 @@ function hostingDisplayName(id) {
 }
 function updateHostingsCount() {
   $("hostingsToggle").firstChild.textContent =
-    `ХОСТИНГИ (${HOSTINGS.length + customSources.length}) `;
+    `ХОСТИНГИ (${document.querySelectorAll("#hostings .host").length}) `;
 }
 function updateHostChips() {
   document.querySelectorAll("#hostings .host").forEach(b => {
@@ -3376,7 +3376,7 @@ function initLibrary() {
     if (!rows.length) { libraryMsg("Нечего ставить в очередь — сначала добавь библиотеку."); return; }
     ensureRoom();
     sendAction({type:"queueAddMany", videos:rows.map(entryVideo)});
-    libraryMsg(`В очереди ${rows.length} видео${filteredLibrary().length > 50 ? " (первые 50 из отфильтрованного списка)" : ""}.`);
+    libraryMsg(`Добавлено в очередь комнаты: ${rows.length} видео — сыграют после текущего${filteredLibrary().length > 50 ? " (первые 50 из отфильтрованного списка)" : ""}.`);
   };
 }
 
@@ -3640,7 +3640,7 @@ function init() {
     if (document.hidden || !S) return;
     // background tab timers throttle: on return, republish/refresh at once
     // instead of looking disconnected to the other side
-    if (me.host) broadcast(); else renderAll();
+    if (me.host) broadcast(); else { renderAll(); syncLocalPlayer(); }
   });
   $("clockText").textContent = new Date().toTimeString().slice(0,5);
   setInterval(() => { // clock + sync tick

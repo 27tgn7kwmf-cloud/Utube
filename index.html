@@ -14,7 +14,7 @@
 <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
 <link rel="preconnect" href="https://www.youtube-nocookie.com">
 <link rel="preconnect" href="https://utube-room.vercel.app">
-<link rel="stylesheet" href="style.css?v=20261227c">
+<link rel="stylesheet" href="style.css?v=20261227e">
 </head>
 <body>
 <header>
@@ -151,7 +151,7 @@
     <div id="hostings" role="list" aria-label="Поддерживаемые хостинги"></div>
     <p class="hint small">Нажми сервер, чтобы проверить его и переключить источник.</p>
     <div id="hostingMsg" class="msg" role="status" aria-live="polite"></div>
-    <h2>Добавить источник</h2>
+    <details><summary>Добавить источник</summary>
     <p class="hint small">Готовые открытые каталоги — одно нажатие добавляет и загружает:</p>
     <div id="presetSources" class="row smallrow"></div>
     <p class="hint small">Или свой: имя + URL плейлиста/каталога. Сохраняется на этом устройстве.</p>
@@ -164,11 +164,11 @@
              placeholder="URL плейлиста или каталога…" aria-label="URL плейлиста или каталога своего источника">
       <button type="button" id="customSourceAdd" class="primary">Добавить источник</button>
     </div>
-  </div>
+  </details></div>
 </main>
 
 <footer>utubs · watch together · <a href="https://github.com/utubs">github.com/utubs</a></footer>
 
-<script src="app.js?v=20261227c" defer></script>
+<script src="app.js?v=20261227e" defer></script>
 </body>
 </html>
