@@ -2429,7 +2429,8 @@ function renderAll() {
   $("nextSourceBtn").disabled = !S.video || locked;
   $("volume").disabled = !S.video ||
     !["youtube","file","wikimedia"].includes(S.video.hosting);
-  $("syncBtn").disabled = !S.video; // Sync only fixes your own player: always allowed
+  $("syncBtn").disabled = !S.video || tiktokNoSeek;
+  $("syncBtn").title = tiktokNoSeek ? "TikTok не даёт точной синхронизации" : "";
   $("mirrorNextBtn").classList.toggle("hidden", !(S.video && ytUsesMirror(S.video)));
   renderPlayButtons();
   const st = $("playStatus");
