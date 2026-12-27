@@ -1784,7 +1784,8 @@ function enforcePlayState() {
     const sig = v.hosting + ":" + v.id + "|" + S.playing + "|" + S.anchorPos.toFixed(1) + "|" + S.anchorAt;
     if (sig !== lastEmbedTransport) {
       lastEmbedTransport = sig;
-      embedApi(v.hosting, "seek", S.playing ? roomPos(Date.now()) : S.anchorPos);
+      if (!(v.hosting === "tiktok" && !S.playing))
+        embedApi(v.hosting, "seek", S.playing ? roomPos(Date.now()) : S.anchorPos);
       embedApi(v.hosting, S.playing ? "play" : "pause");
     }
     return;
@@ -2382,6 +2383,7 @@ function renderQueue() {
   const sig = S ? S.queue.map(v => v.hosting + ":" + v.id + ":" + (v.title || "")).join(",") : "";
   $("playNext").classList.toggle("hidden", !S || !S.queue.length);
   if (sig === sigQueue) return; sigQueue = sig;
+  if (lastSearchResults) renderSearchResults(lastSearchResults, lastSearchMeta);
   const q = $("queue"); q.innerHTML = "";
   $("queueWrap").classList.toggle("hidden", !S || !S.queue.length);
   if (!S || !S.queue.length) return;
@@ -2505,7 +2507,9 @@ const SEARCHERS = {
 };
 let searchSeq = 0;
 const searchCache = new Map(); // query+sites -> {at, results, failed}
+let lastSearchResults = null, lastSearchMeta = "";
 function renderSearchResults(results, metaText) {
+  lastSearchResults = results; lastSearchMeta = metaText;
   $("searchMeta").textContent = metaText;
   const box = $("results"); box.innerHTML = "";
   results.forEach(r => {
@@ -3401,7 +3405,8 @@ function initLibrary() {
 function playerDuration() {
   if (!S || !S.video) return 0;
   try {
-    if (S.video.hosting === "youtube" && !ytUsesMirror(S.video) && ytPlayer && ytReady)
+    if (S.video.hosting === "youtube" && !ytUsesMirror(S.video) && ytPlayer && ytReady &&
+        ytLoadedId === S.video.id)
       return ytPlayer.getDuration() || 0;
     if (S.video.hosting === "file" || S.video.hosting === "wikimedia") {
       const el = $("nativeVideo");
