@@ -72,6 +72,7 @@ function parseLink(text) {
   }
   if (isHost(host, "twitch.tv")) {
     if ((m = p.match(/^\/videos\/(\d+)/))) return out("twitch", m[1], {kind:"vod"});
+    if ((m = p.match(/^\/[a-z0-9_]+\/clip\/([a-z0-9_-]+)/i))) return out("twitch", m[1], {kind:"clip"});
     if ((m = p.match(/^\/([a-z0-9_]+)/i)) &&
         !/^(directory|settings|subscriptions|inventory|wallet|drops|search|login|signup)$/i.test(m[1]))
       return out("twitch", m[1], {kind:"live"});
@@ -168,8 +169,10 @@ function embedUrl(v, opts) {
     case "vimeo": return `https://player.vimeo.com/video/${encodeURIComponent(v.id)}?autoplay=${ap}&muted=1&playsinline=1&dnt=1&api=1&title=0&byline=0&portrait=0${v.hash ? "&h=" + encodeURIComponent(v.hash) : ""}#t=${t}s`;
     case "dailymotion": return `https://www.dailymotion.com/embed/video/${encodeURIComponent(v.id)}?autoplay=${ap}&start=${t}`;
     case "twitch": return v.kind === "vod"
-      ? `https://player.twitch.tv/?video=${encodeURIComponent(v.id)}&parent=${encodeURIComponent(parent)}&autoplay=${ap ? "true" : "false"}&time=${t}s`
-      : `https://player.twitch.tv/?channel=${encodeURIComponent(v.id)}&parent=${encodeURIComponent(parent)}&autoplay=${ap ? "true" : "false"}`;
+      ? `https://player.twitch.tv/?video=v${encodeURIComponent(v.id)}&parent=${encodeURIComponent(parent)}&autoplay=${ap ? "true" : "false"}&muted=true&time=${t}s`
+      : v.kind === "clip"
+      ? `https://player.twitch.tv/?clip=${encodeURIComponent(v.id)}&parent=${encodeURIComponent(parent)}&autoplay=${ap ? "true" : "false"}&muted=true`
+      : `https://player.twitch.tv/?channel=${encodeURIComponent(v.id)}&parent=${encodeURIComponent(parent)}&autoplay=${ap ? "true" : "false"}&muted=true`;
     case "tiktok": return v.id ? `https://www.tiktok.com/player/v1/${encodeURIComponent(v.id)}?autoplay=${ap}&muted=1&controls=1&description=1&music_info=1` : "";
     case "rutube": return `https://rutube.ru/play/embed/${encodeURIComponent(v.id)}?autoplay=${ap}&mute=1&start=${t}${v.priv ? "&p=" + encodeURIComponent(v.priv) : ""}`;
     case "vk": { const [oid, id] = String(v.id).split("_");
@@ -194,7 +197,7 @@ function embedUrl(v, opts) {
     case "facebook": return `https://www.facebook.com/plugins/video.php?href=${encodeURIComponent(v.page || v.url)}&autoplay=${ap ? "true" : "false"}`;
     case "instagram": return `https://www.instagram.com/reel/${encodeURIComponent(v.id)}/embed`;
     case "x": return `https://platform.twitter.com/embed/Tweet.html?id=${encodeURIComponent(v.id)}`;
-    case "kick": return `https://player.kick.com/${encodeURIComponent(v.id)}?autoplay=${ap ? "true" : "false"}`;
+    case "kick": return `https://player.kick.com/${encodeURIComponent(v.id)}?autoplay=${ap ? "true" : "false"}&muted=true`;
     case "wikimedia": return `https://commons.wikimedia.org/wiki/Special:FilePath/${encodeURIComponent(v.id)}`;
     default: return /^https:\/\//i.test(v.url || "") ? v.url : "";
   }
@@ -210,6 +213,7 @@ function fileWarning(v) {
 const EMBED_HOSTINGS = new Set(["vimeo","twitch","tiktok","rutube","vk","ok","peertube",
   "odysee","rumble","bitchute","streamable","archive","ted","niconico","bilibili","youku",
   "instagram","x","kick","wikimedia"]);
+const isLiveVideo = v => !!v && ((v.hosting === "twitch" && (v.kind === "live" || v.kind === "clip")) || (v.hosting === "kick" && v.kind === "live")); // seek cannot be honoured
 function hostingNote(v, playing) {
   if (v.hosting === "dailymotion") return "Dailymotion сейчас отвечает 403 на embed — воспроизведение на странице заблокировано самим Dailymotion. Используй «Оригинал» или другой источник.";
   if (v.hosting === "facebook") return "Facebook обычно требует вход внутри плеера.";
@@ -491,6 +495,7 @@ let vkPlayer = null, vkReady = false, vkBoundSrc = "";
 let embedEst = null; // {identity, startPos, loadedAt, playing} drift estimate for embeds
 let ytFallbackFor = "", ytMirrorOptOutFor = "", ytPlayedFor = "", nativeRecoveries = 0, stageSeq = 0, archiveUpgradingFor = "";
 let playGestureNeeded = false, lastPlayerIdentity = "", resultsPressed = false;
+let lastEmbedTransport = ""; // identity|playing|anchor already sent to postMessage embeds
 let guestSample = null; // {cur,at,id} detects a guest seeking inside the player itself
 const sameVideo = (a, b) => !!a && !!b && a.hosting === b.hosting && String(a.id) === String(b.id);
 function cleanVideo(v) { // strip search-only fields before state broadcast
@@ -546,7 +551,7 @@ const videoSourceName = v => (v && (v.sourceName || HOST_NAME[v.hosting])) || ""
 
 function freshState(code) {
   return {code, session: randHex(8), video:null, sources:[], queue:[], chat:[],
-          playing:false, anchorPos:0, anchorAt:Date.now(), hostOnly:false,
+          playing:false, anchorPos:0, anchorAt:Date.now(), hostOnly:true, ended:false,
           seq:0, lastActionId:"", ackIds:[], hostTs:Date.now()};
 }
 function roomPos(now) {
@@ -980,7 +985,7 @@ function createRoom(code, then) {
   if (explicit) try { const snap = JSON.parse(localStorage.getItem("utube-host-snap") || "null");
     if (snap && snap.code === code && snap.state) {
       const st = sanitizeState(snap.state, code);
-      if (st) { st.session = S.session; st.seq = 0;
+      if (st) { st.session = S.session; st.seq = 0; st.hostOnly = true;
         st.anchorPos = st.playing ? st.anchorPos + (Date.now() - st.anchorAt) / 1000 : st.anchorPos;
         st.anchorAt = Date.now(); S = st; if (!st.playing) lastPauseAt = Date.now(); }
     } } catch {}
@@ -1370,7 +1375,7 @@ function applyAction(a, fromHost, fromName) {
       S.sources = (Array.isArray(a.sources) ? a.sources : [v]).slice(0,12).map(sanitizeVideo).filter(Boolean);
       if (!S.sources.some(x => sameVideo(x, v))) S.sources.unshift(v);
       a = {...a, video: v};
-      S.playing = false; S.anchorPos = v.start || 0; S.anchorAt = now;
+      S.playing = false; S.ended = false; S.anchorPos = v.start || 0; S.anchorAt = now;
       break; }
     case "addSource": {
       const v = sanitizeVideo(a.video);
@@ -1381,7 +1386,7 @@ function applyAction(a, fromHost, fromName) {
       const v = sanitizeVideo(a.video); if (!v || isOwnUtubeVideo(v)) break;
       const pos = roomPos(now);
       if (!S.sources.some(x => sameVideo(x, v))) S.sources.push(v);
-      S.video = v; S.anchorPos = pos;
+      S.video = v; S.ended = false; S.anchorPos = pos;
       S.anchorAt = now;
       break; }
     case "start":
@@ -1394,8 +1399,9 @@ function applyAction(a, fromHost, fromName) {
       S.anchorPos = roomPos(now); S.anchorAt = now; S.playing = false;
       if (S.video && S.video.hosting === "vk" && vkPlayer && vkReady)
         try { vkPlayer.seek(S.anchorPos); } catch {}
-      if (S.video && ["rutube","vimeo","tiktok"].includes(S.video.hosting))
+      if (S.video && ["rutube","vimeo"].includes(S.video.hosting))
         embedApi(S.video.hosting, "seek", S.anchorPos);
+      if (S.video && S.video.hosting === "tiktok") embedApi("tiktok", "pause");
       lastPauseAt = Date.now(); ytForcePlayUntil = 0; ytPrimed = false; ytPendingPrime = null;
       break;
     case "ended":
@@ -1422,7 +1428,7 @@ function applyAction(a, fromHost, fromName) {
       break;
     case "queueNext": {
       const next = S.queue.shift(); if (!next) break;
-      S.video = next; S.sources = [next]; S.anchorPos = next.start || 0;
+      S.video = next; S.sources = [next]; S.ended = false; S.anchorPos = next.start || 0;
       S.anchorAt = now; S.playing = true;
       break; }
     case "chat":
@@ -1772,8 +1778,15 @@ function enforcePlayState() {
     } catch {}
     return;
   }
-  if (v.hosting === "rutube" || v.hosting === "vimeo") {
-    embedApi(v.hosting, S.playing ? "play" : "pause");
+  if (["rutube","vimeo","tiktok"].includes(v.hosting)) {
+    // Guests never run applyAction: seek+play/pause must be enforced from
+    // state here, once per anchor change (not on every heartbeat render).
+    const sig = v.hosting + ":" + v.id + "|" + S.playing + "|" + S.anchorPos.toFixed(1) + "|" + S.anchorAt;
+    if (sig !== lastEmbedTransport) {
+      lastEmbedTransport = sig;
+      embedApi(v.hosting, "seek", S.playing ? roomPos(Date.now()) : S.anchorPos);
+      embedApi(v.hosting, S.playing ? "play" : "pause");
+    }
     return;
   }
   // other embed-only hostings: applyPlayer reloads the frame per state
@@ -1826,7 +1839,7 @@ function applyPlayer(force) {
   if (ytUsesMirror(v)) resolveYtStream(v.id);
   const identity = v.hosting + ":" + v.id;
   if (identity !== lastPlayerIdentity) { lastPlayerIdentity = identity; playerNonce = 0; }
-  const apiEmbed = ["vk","rutube","vimeo","tiktok","twitch","kick"].includes(v.hosting); // API drives transport in place
+  const apiEmbed = ["vk","rutube","vimeo","tiktok"].includes(v.hosting); // API drives transport in place; twitch/kick reload per state
   const key = [v.hosting, v.id, route.adblock, ytFallbackFor === v.id,
                ytUsesMirror(v) && ytStreamFresh(v.id) ? "stream" : "embed", mirrorIdx,
                apiEmbed ? "" : S.playing, apiEmbed ? "" : Math.floor(S.anchorPos),
@@ -2117,7 +2130,9 @@ function applyPlayer(force) {
   const embedKey = "embed:" + src.replace(/_utube=\d+/, "");
   if (alreadyLoaded) markPlayerLoaded(embedKey);
   fr.onload = () => { if (fr.dataset.src !== src) return;
-    frameLoadedSrc = src; setDiag({frame:"loaded", error:"unknown (embed)"}); markPlayerLoaded(embedKey); };
+    frameLoadedSrc = src; setDiag({frame:"loaded", error:"unknown (embed)"}); markPlayerLoaded(embedKey);
+    lastEmbedTransport = ""; enforcePlayState();
+    setTimeout(() => { if (fr.dataset.src === src) { lastEmbedTransport = ""; enforcePlayState(); } }, 2000); }; // API listener may register after onload: resend once
   if (fr.dataset.src !== src) { fr.dataset.src = src; fr.src = src;
     embedEst = {identity, startPos:embedStart, loadedAt:Date.now(), playing:S.playing};
     if (v.hosting === "vk") bindVkPlayer(fr, src);
@@ -2402,8 +2417,11 @@ function renderAll() {
   $("hostOnly").disabled = !me.host;
   const locked = S.hostOnly && !me.host;
   document.body.classList.toggle("locked", !!locked);
-  ["seekBackBtn","seekFwdBtn","nextSourceBtn"].forEach(id =>
-    $(id).disabled = !S.video || locked);
+  ["seekBackBtn","seekFwdBtn"].forEach(id =>
+    $(id).disabled = !S.video || locked || isLiveVideo(S.video));
+  $("nextSourceBtn").disabled = !S.video || locked;
+  $("volume").disabled = !S.video ||
+    !["youtube","file","wikimedia"].includes(S.video.hosting);
   $("syncBtn").disabled = !S.video; // Sync only fixes your own player: always allowed
   $("mirrorNextBtn").classList.toggle("hidden", !(S.video && ytUsesMirror(S.video)));
   renderPlayButtons();
@@ -3527,6 +3545,7 @@ function init() {
     else { primeYouTube(S.video); sendAction({type:"start"}); }
   });
   const seekBy = d => { if (!S || !S.video) return;
+    if (isLiveVideo(S.video)) { note("Прямой эфир перемотать нельзя — все смотрят живой край."); return; }
     sendAction({type:"seek", pos:Math.max(0, roomPos(Date.now()) + d)}); };
   $("seekBackBtn").onclick = () => seekBy(-10);
   $("seekFwdBtn").onclick = () => seekBy(10);

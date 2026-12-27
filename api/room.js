@@ -126,7 +126,7 @@ module.exports = async (req, res) => {
         if (JSON.stringify(body.action).length > MAX_ACTION_BYTES)
           return res.status(413).json({ok:false, error:"action too large"});
         const session = String(body.session || "").slice(0, 64);
-        if ((!r.session || !session || session === r.session) &&
+        if ((!r.session || session === r.session) &&
             !r.actions.some(a => a.id === body.id)) {
           r.actions.push({n:++r.actionSeq, id:String(body.id).slice(0, 80),
                           action:body.action, from:String(body.from || "").slice(0, 40),
@@ -167,7 +167,7 @@ module.exports = async (req, res) => {
       });
     }
     touchGuest();
-    const isHost = q.host === "1";
+    const isHost = q.host === "1" && !!r.session && String(q.session || "") === r.session;
     return res.status(200).json(snapshot(r, sinceAction, isHost, req.headers["x-vercel-ip-country"], String(req.headers["x-forwarded-for"] || "").split(",")[0].trim()));
   }
   return res.status(405).json({ok:false, error:"GET or POST"});

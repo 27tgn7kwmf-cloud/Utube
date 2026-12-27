@@ -13,6 +13,16 @@ assert.strictEqual(ctx.parseLink("https://vkvideo.ru/video-123_456").id, "-123_4
 assert.notStrictEqual(ctx.parseLink("https://notyoutube.com/watch?v=aqz-KE-bpKQ").hosting, "youtube");
 assert.strictEqual(ctx.parseLink("https://music.youtube.com/watch?v=aqz-KE-bpKQ").id, "aqz-KE-bpKQ");
 assert.ok(ctx.titleMatchScore("Big Buck Bunny", "Big Buck Bunny 4K Official") >= 0.5);
+// Streams: Twitch clip is not a live channel; VOD embed needs v-prefix + muted.
+assert.strictEqual(ctx.parseLink("https://www.twitch.tv/somechan/clip/FancySlug-123").kind, "clip");
+assert.ok(ctx.embedUrl({hosting:"twitch", id:"12345", kind:"vod"}, {parent:"utubs.github.io", autoplay:true}).includes("video=v12345"));
+assert.ok(ctx.embedUrl({hosting:"twitch", id:"chan", kind:"live"}, {parent:"utubs.github.io", autoplay:true}).includes("muted=true"));
+assert.ok(ctx.embedUrl({hosting:"kick", id:"chan", kind:"live"}, {autoplay:true}).includes("muted=true"));
+// Transport regression (counter-agent BLOCK 2026-12-27): guest enforce must
+// seek to current roomPos while playing, and sig must include anchorAt.
+const appSrc = fs.readFileSync(__dirname + "/app.js", "utf8");
+assert.ok(appSrc.includes('embedApi(v.hosting, "seek", S.playing ? roomPos(Date.now()) : S.anchorPos)'));
+assert.ok(appSrc.includes('S.anchorPos.toFixed(1) + "|" + S.anchorAt'));
 assert.ok(ctx.titleMatchScore("Big Buck Bunny", "Big Buck Bunny Trailer") < 0.5);
 // ReDoS regression: hostile long text must stay fast.
 const t0 = Date.now();
@@ -63,6 +73,13 @@ async function call(method, body, query) {
   r = await call("POST", {code, kind:"state", hostSecret:secret,
     state:{code, session:"sess2", seq:1}});
   assert.strictEqual(r.code, 200);
+  // Empty session must not bypass session binding; host actions need session.
+  r = await call("POST", {code, kind:"action", id:"a3", session:"",
+    action:{type:"chat", text:"bypass"}, fromId:"g2"});
+  r = await call("GET", null, {code, wait:"0", host:"1"});
+  assert.strictEqual(r.body.actions.length, 0, "host=1 without session leaked actions");
+  r = await call("GET", null, {code, wait:"0", host:"1", session:"sess2"});
+  assert.strictEqual(r.body.actions.length, 0, "empty-session action was accepted");
   r = await call("GET", null, {code, wait:"0"});
   assert.strictEqual(r.body.stateMsg.state.seq, 1);
   assert.strictEqual(r.headers["Cache-Control"], "no-store");
