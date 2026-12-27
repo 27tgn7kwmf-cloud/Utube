@@ -2438,7 +2438,7 @@ function renderAll() {
       (S.video && S.video.hosting === "tiktok"
         ? (S.playing ? "▶ комната играет · TikTok: нажми Play в плеере, если стоит" : "❚❚ пауза")
         : S.playing ? "▶ играет" : "❚❚ пауза") + (approx ? " · синхронизация приблизительная" : "") +
-      (pendingAcks.size ? " · синхронизация…" : ""); }
+      (pendingAcks.size ? " · синхронизация…" : "")); }
   renderPeople(); renderQueue(); renderChat(); applyPlayer(false); updateHostChips();
 }
 
