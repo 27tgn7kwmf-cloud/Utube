@@ -2421,6 +2421,9 @@ function renderAll() {
   $("hostOnly").disabled = !me.host;
   const locked = S.hostOnly && !me.host;
   document.body.classList.toggle("locked", !!locked);
+  const tiktokNoSeek = S && S.video && S.video.hosting === "tiktok";
+  ["seekBackBtn","seekFwdBtn"].forEach(id => { $(id).disabled = !!tiktokNoSeek;
+    $(id).title = tiktokNoSeek ? "TikTok не даёт точной перемотки" : ""; });
   ["seekBackBtn","seekFwdBtn"].forEach(id =>
     $(id).disabled = !S.video || locked || isLiveVideo(S.video));
   $("nextSourceBtn").disabled = !S.video || locked;
@@ -2432,7 +2435,9 @@ function renderAll() {
   const st = $("playStatus");
   if (st) { const approx = S.video && !["youtube","file","wikimedia","vk","rutube","vimeo"].includes(S.video.hosting);
     st.textContent = !S.video ? "" : (S.ended ? "■ закончилось" :
-      S.playing ? "▶ играет" : "❚❚ пауза") + (approx ? " · синхронизация приблизительная" : "") +
+      (S.video && S.video.hosting === "tiktok"
+        ? (S.playing ? "▶ комната играет · TikTok: нажми Play в плеере, если стоит" : "❚❚ пауза")
+        : S.playing ? "▶ играет" : "❚❚ пауза") + (approx ? " · синхронизация приблизительная" : "") +
       (pendingAcks.size ? " · синхронизация…" : ""); }
   renderPeople(); renderQueue(); renderChat(); applyPlayer(false); updateHostChips();
 }
