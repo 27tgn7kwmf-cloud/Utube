@@ -2537,7 +2537,9 @@ function renderSearchResults(results, metaText) {
     const que = document.createElement("button");
     que.setAttribute("aria-label", "Добавить в очередь: " + r.title);
     const inQ = S && S.queue.some(v => sameVideo(v, r));
-    que.textContent = inQ ? "✓ В очереди" : "+Очередь"; que.disabled = !!inQ;
+    const lockedQ = S && S.hostOnly && !me.host;
+    que.textContent = inQ ? "✓ В очереди" : "+Очередь"; que.disabled = !!inQ || !!lockedQ;
+    play.disabled = !!lockedQ; src.disabled = !!lockedQ;
     que.onclick = () => { sendAction({type:"queueAdd", video:r});
       que.textContent = "✓ В очереди"; que.disabled = true; };
     acts.append(play, src, que); d.appendChild(acts); box.appendChild(d);
