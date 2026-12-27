@@ -1784,7 +1784,7 @@ function enforcePlayState() {
     const sig = v.hosting + ":" + v.id + "|" + S.playing + "|" + S.anchorPos.toFixed(1) + "|" + S.anchorAt;
     if (sig !== lastEmbedTransport) {
       lastEmbedTransport = sig;
-      if (!(v.hosting === "tiktok" && !S.playing))
+      if (v.hosting !== "tiktok")
         embedApi(v.hosting, "seek", S.playing ? roomPos(Date.now()) : S.anchorPos);
       embedApi(v.hosting, S.playing ? "play" : "pause");
     }
@@ -1813,6 +1813,8 @@ function embedApi(hosting, action, pos) {
   } catch {}
 }
 function applyPlayer(force) {
+  if (S && S.video && !["youtube","file","wikimedia"].includes(S.video.hosting))
+    $("progressWrap").classList.add("hidden");
   if (!S || !S.video) { showOnly("stageEmpty"); setDiag({route:"—",player:"—",frame:"—",error:"none"});
     $("nowTitle").textContent = ""; $("frameNote").textContent = ""; $("sourcesRow").innerHTML = "";
     $("playerBox").className = "";
@@ -3683,7 +3685,9 @@ const ct = now.toTimeString().slice(0,8);
     catch { diagErrors++; }
   }, 250);
   setInterval(() => { if (!S || document.hidden) return;
-    try { syncLocalPlayer(); } catch { diagErrors++; } }, 500);
+    try { syncLocalPlayer();
+      if (S.video && S.video.hosting === "tiktok" && !S.playing) embedApi("tiktok", "pause");
+    } catch { diagErrors++; } }, 500);
 }
 document.addEventListener("DOMContentLoaded", init);
 }
