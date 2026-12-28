@@ -35,7 +35,7 @@ function getRoom(code, create) {
   return r;
 }
 function peopleOf(r) {
-  const cutoff = Date.now() - 180000;
+  const cutoff = Date.now() - 30000;
   let n = 0;
   for (const [id, at] of r.guests) {
     if (at < cutoff) r.guests.delete(id); else n++;
@@ -57,6 +57,18 @@ function snapshot(r, sinceAction, includeActions, country, countryIp) {
     hostAlive: Date.now() - r.hostAt < 120000,
     serverTs: Date.now(), country: country || "", ip: countryIp || ""
   };
+}
+// Optional authoritative chat/action store (feature flag, env only).
+// Dormant until UPSTASH_REDIS_REST_URL/TOKEN are set; in-memory fallback.
+async function redisCmd(args) {
+  const url = process.env.UPSTASH_REDIS_REST_URL, token = process.env.UPSTASH_REDIS_REST_TOKEN;
+  if (!url || !token) return null;
+  try {
+    const r = await fetch(url, {method:"POST",
+      headers:{Authorization:"Bearer " + token, "Content-Type":"application/json"},
+      body:JSON.stringify(args)});
+    const j = await r.json(); return j.result;
+  } catch { return null; }
 }
 const hashSecret = s => crypto.createHash("sha256").update(String(s)).digest("hex");
 

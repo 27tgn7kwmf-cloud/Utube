@@ -85,3 +85,33 @@ async function call(method, body, query) {
   assert.strictEqual(r.headers["Cache-Control"], "no-store");
   console.log("all tests passed");
 })().catch(e => { console.error(e); process.exit(1); });
+// locked guest controls audit: every locked control must set disabled
+const src = require("fs").readFileSync(__dirname + "/app.js", "utf8");
+for (const id of ["startBtn","pauseBtn","nextSourceBtn","playNext"])
+  if (!src.includes(`$("${id}").disabled`)) throw new Error("locked audit missing " + id);
+if (!src.includes("seekBackBtn")) throw new Error("seek locked audit");
+if (!src.includes("play.disabled = !!lockedQ")) throw new Error("queue/search locked audit");
+console.log("locked guest controls audit passed");
+
+// Search ranking regression (2026-12-28): exact title was #10 behind
+// excerpts/stream/blog/NTV and junk titles under hosting round-robin.
+const film = ctx.rankSearchResults([
+  {hosting:"youtube", id:"a", title:"Про уродов и людей (отрывки)", duration:2523, _order:0},
+  {hosting:"vk", id:"b", title:"Про уродов и людей. Запись стрима от 22.04.2026.", duration:7163, _order:0},
+  {hosting:"ok", id:"c", title:'ПРО УРОДОВ И ЛЮДЕЙ. История одного "раскола"', duration:1660, _order:0},
+  {hosting:"odysee", id:"d", title:"жена контора, ч. 2 (из", duration:0, _order:0},
+  {hosting:"youtube", id:"e", title:"Про уродов и людей - фильм Алексея Балабанова", duration:61, _order:1},
+  {hosting:"vk", id:"f", title:"Про уродов и людей", duration:2703, _order:2},
+], "Про уродов и людей");
+assert.strictEqual(film[0].id, "f", "exact title must rank first, got " + film.map(r=>r.id));
+assert.ok(film.findIndex(r=>r.id==="d") > 2, "junk title must sink");
+const bbb = ctx.rankSearchResults([
+  {hosting:"youtube", id:"a", title:'Animated Short Film "Big Buck Bunny", 4K, Full Length', duration:635, _order:0},
+  {hosting:"vk", id:"b", title:"BIG BUCK BUNNY (2008)", duration:599, _order:0},
+  {hosting:"peertube", id:"c", title:"Big Buck Bunny", duration:596, _order:0},
+], "Big Buck Bunny");
+assert.strictEqual(bbb[0].id, "c", "exact BBB must rank first");
+// VK pause must seek guest to anchor; guest drift seek must exist.
+assert.ok(appSrc.includes("Math.abs(cur - S.anchorPos) > 2.5) vkPlayer.seek(S.anchorPos)"));
+assert.ok(appSrc.includes('v.hosting === "vk" && vkPlayer && vkReady && shouldPlay'));
+console.log("search ranking + VK sync regression passed");

@@ -274,6 +274,59 @@ function titleMatchScore(wantTitle, gotTitle) {
   return score;
 }
 
+/* ---------- search ranking (pure, unit-tested) ----------
+   Regression 2026-12-28: exact-title «Про уродов и людей» (VK) ranked #10
+   behind excerpts/stream/blog/NTV items and junk Odysee titles, because
+   results were only round-robined by hosting. Rank by title match first;
+   hosting diversity is a tiebreak/cap, not the ordering. */
+const SEARCH_JUNK = ["отрыв", "стрим", "трейлер", "обзор", "реакци", "интервью",
+  "сенсаци", "репортаж", "разбор", "блогер", "история", "trailer", "teaser",
+  "reaction", "review", "interview", "excerpt", "clip"];
+const normTitle = t => String(t || "").toLowerCase()
+  .replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+function rankSearchResults(all, query) {
+  const q = normTitle(query);
+  const maxDur = Math.max(0, ...(all || []).map(r => Number(r.duration) || 0));
+  const hostPen = {youtube:0, vk:0, ok:0, peertube:1, archive:2, odysee:3, wikimedia:3};
+  const scored = (all || []).map(r => {
+    const t = normTitle(r.title);
+    let s = titleMatchScore(query, r.title) * 50;
+    if (q && t === q) s += 100;
+    else if (q && t.startsWith(q)) s += 20;
+    let junkPen = 0;
+    for (const w of SEARCH_JUNK)
+      if (!q.includes(w) && t.split(" ").some(x => x.startsWith(w))) junkPen += 25;
+    s -= Math.min(50, junkPen);
+    const dur = Number(r.duration) || 0;
+    if (dur >= 1200) s += 10;
+    else if (dur >= 300) s += 5;
+    else if (dur > 0 && maxDur >= 1200) s -= dur < 180 ? 20 : 8; // clip among films
+    s -= hostPen[r.hosting] ?? 2;
+    s -= (r._order || 0) * 0.1;
+    return {...r, _score: s};
+  }).sort((a, b) => b._score - a._score);
+  // Dedupe identical titles (alsoOn), cap 4 per hosting in the first pass so
+  // one source cannot flood the top-10 with near-duplicates.
+  const seen = new Map(), out = [], perHost = new Map(), deferred = [];
+  for (const r of scored) {
+    const k = normTitle(r.title) || r.hosting + ":" + r.id;
+    if (seen.has(k)) { const e = seen.get(k);
+      e.alsoOn = [...(e.alsoOn || []), r]; continue; }
+    seen.set(k, r);
+    if ((perHost.get(r.hosting) || 0) >= 4) { deferred.push(r); continue; }
+    perHost.set(r.hosting, (perHost.get(r.hosting) || 0) + 1);
+    out.push(r);
+  }
+  const top = out.slice(0, 10);
+  for (const r of deferred) { // strong over-cap result beats weak filler
+    if (top.length < 10) { top.push(r); continue; }
+    let weak = 0;
+    top.forEach((x, i) => { if (x._score < top[weak]._score) weak = i; });
+    if (r._score > top[weak]._score + 15) top[weak] = r;
+  }
+  return top.sort((a, b) => b._score - a._score);
+}
+
 /* ---------- library: playlists + site stream extraction (pure, unit-tested) ---------- */
 function libTitleFromUrl(u) {
   try { const seg = decodeURIComponent(new URL(u).pathname.split("/").filter(Boolean).pop() || "");
@@ -442,7 +495,7 @@ function parseNtfyEnvelope(data) {
 }
 
 if (typeof module !== "undefined") module.exports = {parseLink, embedUrl, extractUrl, HOSTINGS, parsePlaylist, extractStreamLinks,
-  coreTitle, titleMatchScore, customSourceId, normalizeCustomSource, sanitizeCustomSources,
+  coreTitle, titleMatchScore, rankSearchResults, customSourceId, normalizeCustomSource, sanitizeCustomSources,
   bestTitleMatch, customEntryVideo, JOIN_ATTEMPTS, JOIN_ATTEMPT_MS, JOIN_DEADLINE_MS,
   joinRetryDelay, joinNextDelay, makeActionId,
   createActionDeduper, ntfyTopics, parseNtfyEnvelope};
@@ -456,7 +509,9 @@ const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt
 let S = null;            // {code, video, sources[], queue[], chat[], playing, anchorPos, anchorAt, hostOnly, seq, lastActionId}
 const randHex = n => [...crypto.getRandomValues(new Uint8Array(n))]
   .map(b => b.toString(16).padStart(2, "0")).join("");
-let me = {host:false, name:"гость-" + randHex(2), id: randHex(8)};
+let me = {host:false, name: localStorage.getItem("utubs-guest-name") || "гость-" + randHex(2),
+  id: localStorage.getItem("utubs-guest-id") || randHex(8)};
+try { localStorage.setItem("utubs-guest-id", me.id); localStorage.setItem("utubs-guest-name", me.name); } catch {}
 let hostSecret = "";       // host only: proves room ownership to the backend
 let backendPeople = 0;     // last people count from own backend (single source when fresh)
 let backendPeopleAt = 0;
@@ -542,7 +597,7 @@ function sanitizeState(raw, code) { // every transport, before anything renders
     anchorAt: Number.isFinite(Number(raw.anchorAt)) ? Number(raw.anchorAt) : Date.now(),
     hostOnly: !!raw.hostOnly, ended: !!raw.ended, seq,
     lastActionId: String(raw.lastActionId || "").slice(0, 80),
-    ackIds: (Array.isArray(raw.ackIds) ? raw.ackIds : []).slice(-20)
+    ackIds: (Array.isArray(raw.ackIds) ? raw.ackIds : []).slice(-100)
       .map(x => String(x).slice(0, 80)),
     hostTs: Number(raw.hostTs) || 0
   };
@@ -582,7 +637,8 @@ function acceptState(d) {
     if (Math.abs(sample) < 8000)
       clockOffset = clockOffset === 0 ? sample
         : Math.round(clockOffset * 0.7 + sample * 0.3); }
-  S = clean;
+  const localChat = (S.chat || []).filter(m => !(clean.chat || []).some(c => c.text === m.text && c.name === m.name));
+  S = clean; S.chat = [...(clean.chat || []), ...localChat].sort((a,b)=>(a.ts||0)-(b.ts||0)).slice(-100);
   if (d.people) peopleCount = d.people;
   for (const id of [S.lastActionId, ...S.ackIds]) {
     if (id && pendingAcks.has(id)) {
@@ -680,7 +736,7 @@ function broadcast() {
   S.seq = (S.seq || 0) + 1;
   S.hostTs = Date.now();
   if (JSON.stringify(S).length > 24000) { // trim chat before transports wedge
-    S.chat = S.chat.slice(-20);
+    S.chat = S.chat.slice(-100);
     if (JSON.stringify(S).length > 24000) S.queue = S.queue.slice(0, 20);
   }
   const msg = {type:"state", state:S, people:peopleCount, ts:Date.now()};
@@ -707,13 +763,13 @@ function recountPeople() { // stable count: peak held 60s, no 1<->2 flap
     peopleCount = 1 + Math.max(ntfyGuests.size, peerGuests);
   }
   if (peopleCount >= peoplePeak) { peoplePeak = peopleCount; peoplePeakAt = Date.now(); }
-  else if (Date.now() - peoplePeakAt < 60000) peopleCount = peoplePeak;
+  else if (Date.now() - peoplePeakAt < 15000) peopleCount = peoplePeak;
   else peoplePeak = peopleCount;
   renderPeople();
 }
 function noteAck(id) {
   S.lastActionId = id;
-  S.ackIds = [...(S.ackIds || []).filter(x => x !== id), id].slice(-20);
+  S.ackIds = [...(S.ackIds || []).filter(x => x !== id), id].slice(-100);
 }
 const guestActionTimes = new Map(); // host: per-guest action rate limit
 function receiveGuestAction(action, from, id) { // host entry point, both transports
@@ -754,7 +810,7 @@ function sendAction(action) {
   // or corrects it. Seq gating stops a stale pre-action state undoing it
   // permanently, and the ack retry below guarantees the host receives it.
   if (["pause","start","seek"].includes(action.type)) applyAction(action, false, me.name);
-  if (action.type === "chat" && S) { S.chat.push({name:me.name, text:String(action.text).slice(0,500)}); renderChat(); }
+  if (action.type === "chat" && S) { S.chat.push({name:me.name, text:String(action.text).slice(0,500), ts:Date.now()}); renderChat(); }
   const id = makeActionId(me.id, ++actionSeq);
   if (!sendActionRaw(id, action)) {
     note("Ещё нет соединения с хостом — действие не отправлено."); return;
@@ -763,13 +819,13 @@ function sendAction(action) {
   pendingAcks.set(id, entry);
   const retry = () => {
     if (!pendingAcks.has(id)) return;
-    if (++entry.tries > 4) { pendingAcks.delete(id);
+    if (++entry.tries > (action.type === "chat" ? 30 : 4)) { pendingAcks.delete(id);
       syncLocalToRoom(); // optimistic apply did not land: resync to room truth
       note("Хост не подтвердил действие — проверь соединение и повтори."); return; }
     sendActionRaw(id, action);
-    entry.timer = setTimeout(retry, 2500);
+    entry.timer = setTimeout(retry, action.type === "chat" ? 1000 : 2500);
   };
-  entry.timer = setTimeout(retry, 2500);
+  entry.timer = setTimeout(retry, action.type === "chat" ? 1000 : 2500);
 }
 function setNetStatus(kind, text) { // kind: connecting | ready | error | "" (hidden text)
   roomReady = kind === "ready";
@@ -917,7 +973,7 @@ function ntfyPublishState(force) { // single-flight, coalesced, honest promise
   const gen = ++ntfyPubGen;
   let state = S;
   if (JSON.stringify(S).length > 18000)
-    state = {...S, chat:(S.chat || []).slice(-20), queue:(S.queue || []).slice(0, 20)};
+    state = {...S, chat:(S.chat || []).slice(-100), queue:(S.queue || []).slice(0, 20)};
   ntfyPubPromise = ntfyPublish(ntfyTopics(S.code).state,
     {kind:"state", state, people:peopleCount, hostId:me.id, ts:now}, 1, true)
     .then(ok => {
@@ -963,7 +1019,7 @@ function startHostNtfy(code, gen) {
   clearInterval(ntfyHostHeartbeat);
   ntfyHostHeartbeat = setInterval(() => { // fresh state ts + presence expiry
     if (gen !== netGen || !me.host) { clearInterval(ntfyHostHeartbeat); return; }
-    const cutoff = Date.now() - 180000;
+    const cutoff = Date.now() - 30000;
     let changed = false;
     ntfyGuests.forEach((g, id) => { if (g.at < cutoff) { ntfyGuests.delete(id); changed = true; } });
     if (changed) { recountPeople(); broadcast(); }
@@ -1094,7 +1150,7 @@ function joinRoom(code, opts) {
   stageSeq++;
   code = String(code || "").trim().toUpperCase();
   if (!/^[A-Z0-9]{4,8}$/.test(code)) { lobbyMsg("Код комнаты выглядит неверно."); return; }
-  const rejoin = !!(opts && opts.rejoin && S && S.code === code);
+  const rejoin = false;
   const gen = ++netGen; clearJoinTimers();
   if (me.host) stopNtfy(); else guestNtfyBye();
   me.host = false; transport = null; lastJoinCode = code;
@@ -1334,9 +1390,11 @@ function joinRoom(code, opts) {
   });
 }
 function leaveRoom() {
+  document.querySelectorAll("button").forEach(b => b.disabled = false);
   stageSeq++;
   netGen++; clearJoinTimers(); // cancel join retries / host re-register callbacks
-  if (!me.host && S) roomApiPost({code:S.code, kind:"hello", fromId:me.id, bye:true});
+  if (!me.host && S) { const bye = {code:S.code, kind:"hello", fromId:me.id, bye:true};
+    roomApiPost(bye); setTimeout(() => roomApiPost(bye), 300); setTimeout(() => roomApiPost(bye), 900); }
   if (me.host) stopNtfy(); else guestNtfyBye();
   transport = null; ntfyGuests.clear();
   try { peer && peer.destroy(); } catch {}
@@ -1767,7 +1825,9 @@ function enforcePlayState() {
   }
   if (v.hosting === "vk" && vkPlayer && vkReady) {
     try {
-      if (!S.playing) vkPlayer.pause();
+      if (!S.playing) { vkPlayer.pause();
+        const cur = Number(vkPlayer.getCurrentTime());
+        if (cur > 0 && Math.abs(cur - S.anchorPos) > 2.5) vkPlayer.seek(S.anchorPos); }
       else {
         const cur = Number(vkPlayer.getCurrentTime());
         if (cur > 0 && Math.abs(cur - roomPos(Date.now())) > 3)
@@ -2288,6 +2348,14 @@ function syncLocalPlayer() {
       } else { if (!el.paused) el.pause(); if (el.playbackRate !== 1) el.playbackRate = 1; }
     }
   }
+  if (v.hosting === "vk" && vkPlayer && vkReady && shouldPlay) {
+    // Guest VK drift: enforcePlayState only runs on state renders, so a guest
+    // who joined late stayed ~30s behind (observed 2026-12-28). Throttled seek.
+    try { const cur = Number(vkPlayer.getCurrentTime());
+      if (cur > 0 && Math.abs(cur - pos) > 3 && now - lastSeekAt > 4000) {
+        lastSeekAt = now; vkPlayer.seek(pos); vkPlayer.play(); }
+    } catch {}
+  }
 }
 function fmtTime(s) {
   s = Math.max(0, Math.floor(s));
@@ -2384,6 +2452,7 @@ function renderSources() {
 function renderQueue() {
   const sig = S ? S.queue.map(v => v.hosting + ":" + v.id + ":" + (v.title || "")).join(",") : "";
   $("playNext").classList.toggle("hidden", !S || !S.queue.length);
+  $("playNext").disabled = !!(S && S.hostOnly && !me.host);
   if (sig === sigQueue) return; sigQueue = sig;
   if (lastSearchResults) renderSearchResults(lastSearchResults, lastSearchMeta);
   const q = $("queue"); q.innerHTML = "";
@@ -2399,6 +2468,8 @@ function renderQueue() {
     const del = document.createElement("button"); del.textContent = "✕";
     del.setAttribute("aria-label", "Убрать из очереди: " + (v.title || videoSourceName(v)));
     del.onclick = () => sendAction({type:"queueRemove", index:i});
+    const lockedQ = S.hostOnly && !me.host;
+    play.disabled = !!lockedQ; del.disabled = !!lockedQ;
     d.append(play, del); q.appendChild(d);
   });
 }
@@ -2441,6 +2512,11 @@ function renderAll() {
         : S.playing ? "▶ играет" : "❚❚ пауза") + (approx ? " · синхронизация приблизительная" : "") + (S.video && S.video.hosting === "tiktok" ? " · ±10 и Sync отключены: TikTok не даёт точной позиции" : "") +
       (pendingAcks.size ? " · синхронизация…" : "")); }
   renderPeople(); renderQueue(); renderChat(); applyPlayer(false); updateHostChips();
+  if (!locked && !me.host) document.querySelectorAll("button").forEach(b => b.disabled = false);
+  if (locked) document.querySelectorAll("button").forEach(b => {
+    if (!["syncBtn","leaveBtn","chatSend","copyRoomBtn","adblockBtn","mirrorNextBtn","searchBtn","findSources","freeFilms","copyDiag","hostingsToggle","libraryToggle","mainGo","roomCode","customSourceAdd","libraryAddUrl","roomGo"].includes(b.id)) b.disabled = true; });
+  $("progressBar").setAttribute("aria-disabled", locked ? "true" : "false");
+  $("progressBar").tabIndex = locked ? -1 : 0;
 }
 
 /* ---------- search (CORS-friendly public APIs, honest degradation) ---------- */
@@ -2457,12 +2533,12 @@ const SEARCHERS = {
     return d.filter(x => x.type === "video").map(x => ({
       hosting:"youtube", id:x.videoId, url:"https://www.youtube.com/watch?v=" + x.videoId,
       start:0, title:x.title, thumb:(x.videoThumbnails || []).find(t => t.quality === "medium")?.url || "",
-      meta:"YouTube · " + fmtTime(x.lengthSeconds || 0)}));
+      duration:x.lengthSeconds || 0, meta:"YouTube · " + fmtTime(x.lengthSeconds || 0)}));
   },
   async peertube(q) {
     const d = await fetchJson(`https://peertube.tv/api/v1/search/videos?search=${encodeURIComponent(q)}&count=10`, 6000);
     return (d.data || []).map(x => ({hosting:"peertube", id:x.url, page:x.url, url:x.url, start:0,
-      title:x.name, thumb:x.thumbnailPath ? "https://peertube.tv" + x.thumbnailPath : "",
+      title:x.name, duration:x.duration || 0, thumb:x.thumbnailPath ? "https://peertube.tv" + x.thumbnailPath : "",
       meta:"PeerTube · " + fmtTime(x.duration || 0)}));
   },
   async archive(q, opts) {
@@ -2545,31 +2621,8 @@ function renderSearchResults(results, metaText) {
     acts.append(play, src, que); d.appendChild(acts); box.appendChild(d);
   });
 }
-function groupSearchResults(all) {
-  // Round-robin by hosting: strict priority buried VK/OK under 10 YouTube hits.
-  const priority = {youtube:0, vk:1, ok:2, peertube:3, archive:4, wikimedia:5};
-  const bySite = new Map();
-  [...all].sort((a,b) => (a._order||0)-(b._order||0)).forEach(r => {
-    if (!bySite.has(r.hosting)) bySite.set(r.hosting, []);
-    bySite.get(r.hosting).push(r);
-  });
-  const sites = [...bySite.keys()].sort((a,b) => (priority[a]??9)-(priority[b]??9));
-  const ordered = [];
-  for (let i = 0; ordered.length < all.length; i++) {
-    let any = false;
-    for (const site of sites) {
-      const row = bySite.get(site)[i];
-      if (row) { ordered.push(row); any = true; }
-    }
-    if (!any) break;
-  }
-  const seen = new Map();
-  ordered.forEach(r => {
-    const k = r.title.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim() || r.hosting + ":" + r.id;
-    if (seen.has(k)) seen.get(k).alsoOn = [...(seen.get(k).alsoOn || []), r];
-    else seen.set(k, {...r, alsoOn: undefined});
-  });
-  return [...seen.values()].slice(0, 10);
+function groupSearchResults(all, query) {
+  return rankSearchResults(all, query || "");
 }
 async function runSearch(query) {
   const seq = ++searchSeq, t0 = performance.now();
@@ -2589,7 +2642,7 @@ async function runSearch(query) {
   const render = () => {
     if (seq !== searchSeq) return;
     if (pending > 0 && resultsPressed) { setTimeout(render, 350); return; }
-    const results = groupSearchResults(all);
+    const results = groupSearchResults(all, query);
     const secs = ((performance.now() - t0) / 1000).toFixed(1);
     const waiting = sites.filter(x => !failed.includes(x) &&
       !all.some(r => r.hosting === x) && pending > 0);
@@ -3510,7 +3563,9 @@ function init() {
     } catch { $("topList").textContent = "Источник не ответил."; } };
   $("mainGo").onclick = () => { const v = $("mainInput").value.trim();
     if (/^[A-Za-z0-9]{6}$/.test(v)) joinRoom(v.toUpperCase()); else startWith(v); };
-  $("mainInput").onkeydown = e => { if (e.key === "Enter") startWith(e.target.value); };
+  $("mainInput").oninput = e => { $("mainGo").textContent =
+    /^[A-Za-z0-9]{6}$/.test(e.target.value.trim()) ? "Войти в комнату" : "Новая комната"; };
+  $("mainInput").onkeydown = e => { if (e.key === "Enter") $("mainGo").click(); };
   $("roomGo").onclick = () => handleInput($("roomInput").value);
   $("roomInput").onkeydown = e => { if (e.key === "Enter") handleInput(e.target.value); };
   $("joinRetry").onclick = () => joinRoom(lastJoinCode);
@@ -3693,7 +3748,7 @@ const ct = now.toTimeString().slice(0,8);
     catch { diagErrors++; }
   }, 250);
   setInterval(() => { if (!S || document.hidden) return;
-    try { syncLocalPlayer();
+    try { if (S.hostOnly && !me.host) renderAll(); syncLocalPlayer();
       if (S.video && S.video.hosting === "tiktok" && !S.playing) embedApi("tiktok", "pause");
     } catch { diagErrors++; } }, 500);
 }
